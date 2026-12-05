@@ -42,7 +42,7 @@ python tests/check_distribution.py --extra all
 ```
 
 For reproducible pre-commit evidence, `python tools/verify_distribution.py
---profiles core pdf pdf-pymupdf office images html extended captions heif online all
+--profiles core pdf pdf-pymupdf office images html extended captions heif svg jxl online all
 --out out/verification-release` freezes tests and source before building once.
 It keeps hashes/logs in the fresh output directory. The CI check matrix uses
 this verifier. Release execution still uses the separately approved publishing

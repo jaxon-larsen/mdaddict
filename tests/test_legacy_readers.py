@@ -30,6 +30,28 @@ def test_installed_pandoc_readers(tmp_path, suffix, source):
     assert any(issue.code == "legacy_layout_unverified" for issue in result.issues)
 
 
+def test_rst_uses_pandoc_and_respects_the_source_encoding(tmp_path):
+    if shutil.which("pandoc") is None:
+        pytest.skip("Pandoc is absent")
+    source = tmp_path / "lesson.rst"
+    source.write_bytes("Calibration\n===========\n\nKeep café notes.\n\n.. code-block:: python\n\n    print(42)\n".encode("cp1252"))
+    result = extract(source, options=ExtractOptions(encoding="cp1252"))
+    assert result.extractor == "pandoc-rst"
+    assert "# Calibration" in result.markdown and "Keep café notes." in result.markdown
+    assert any(line.replace(" ", "") == "```python" for line in result.markdown.splitlines())
+    assert any(issue.code == "legacy_layout_unverified" for issue in result.issues)
+
+
+def test_rst_has_a_plain_text_fallback_without_pandoc(monkeypatch):
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "pandoc" else which(name))
+    source = b"Calibration\n===========\n\nKeep the original units.\n"
+    result = extract(source, name="lesson.rst", content_type="text/plain")
+    assert result.extractor == "offline:plain" and result.markdown == source.decode()
+    assert any("Pandoc" in warning for warning in result.warnings)
+    assert not result.metadata["input_detection"]["warnings"]
+
+
 def test_legacy_doc_and_xls_local_bridges(tmp_path):
     if shutil.which("pandoc") is None:
         pytest.skip("Pandoc is absent")

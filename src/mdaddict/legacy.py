@@ -18,7 +18,7 @@ from .dependencies import MissingDependencyError
 from .strategy import ExtractOptions, ExtractionIssue, SourceLocator, sha256_file
 
 PANDOC_READERS = {".odt": "odt", ".rtf": "rtf", ".org": "org", ".adoc": "asciidoc",
-    ".asciidoc": "asciidoc", ".tex": "latex", ".latex": "latex", ".opml": "opml",
+    ".asciidoc": "asciidoc", ".tex": "latex", ".latex": "latex", ".opml": "opml", ".rst": "rst",
     ".fb2": "fb2", ".typ": "typst"}
 
 
@@ -54,9 +54,12 @@ def extract_legacy(path: Path, options: ExtractOptions):
         reader = PANDOC_READERS[suffix]
         if reader not in readers:
             raise MissingDependencyError(f"Installed Pandoc has no {reader} reader; upgrade Pandoc to read {suffix}.")
-        completed = subprocess.run([executable, "--sandbox", "--from", reader,
-            "--to", "gfm+tex_math_dollars+raw_html", str(path.resolve())],
-            capture_output=True, encoding="utf-8", timeout=options.timeout, check=True)
+        args = [executable, "--sandbox", "--from", reader, "--to", "gfm+tex_math_dollars+raw_html"]
+        source = path.read_text(encoding=options.encoding) if suffix == ".rst" else None
+        if source is None:
+            args.append(str(path.resolve()))
+        completed = subprocess.run(args, input=source, capture_output=True, encoding="utf-8",
+                                   timeout=options.timeout, check=True)
         issues = [("legacy_layout_unverified",
             "Legacy document structure was converted by Pandoc; visual objects and original layout require inspection.")]
         if completed.stderr.strip():

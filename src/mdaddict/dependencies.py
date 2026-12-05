@@ -8,18 +8,24 @@ class MissingDependencyError(RuntimeError):
 
 
 def require_format(path: Path) -> None:
+    from .capabilities import HEIF_TYPES, IMAGE_TYPES, WORKBOOK_TYPES
+
     requirements = {
         ".pdf": ("pdf", ("pypdf", "PIL")),
         ".pptx": ("office", ("pptx", "lxml", "PIL")),
         ".docx": ("office", ("lxml", "PIL")),
-        ".xlsx": ("office", ("openpyxl",)),
     }
     suffix = path.suffix.lower()
-    from .capabilities import IMAGE_TYPES
-    if suffix in {".heic", ".heif"}:
+    if suffix in HEIF_TYPES:
         extra, modules = "heif", ("PIL", "pillow_heif")
+    elif suffix == ".svg":
+        extra, modules = "svg", ("PIL", "pillow_lunasvg")
+    elif suffix == ".jxl":
+        extra, modules = "jxl", ("PIL", "pillow_jxl")
     elif suffix in IMAGE_TYPES:
         extra, modules = "images", ("PIL",)
+    elif suffix in WORKBOOK_TYPES:
+        extra, modules = "office", ("openpyxl",)
     elif suffix in requirements:
         extra, modules = requirements[suffix]
     else:

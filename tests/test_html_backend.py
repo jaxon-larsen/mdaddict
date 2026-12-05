@@ -44,6 +44,17 @@ def test_html_simple_table_preserves_empty_and_repeated_cells(html_source):
     assert "| 0 | 0 |" in result.markdown and "| 1 |  |" in result.markdown
 
 
+@pytest.mark.parametrize("pre_attrs,code_attrs,language", [
+    ('class="language-r"', 'class="highlight language-python"', "python"),
+    ('class="language-c++"', "", "c++"),
+    ("", 'class="language-python`"', ""),
+])
+def test_html_code_fence_uses_a_safe_language_label(html_source, pre_attrs, code_attrs, language):
+    pytest.importorskip("markdownify")
+    result = extract(html_source(f"<pre {pre_attrs}><code {code_attrs}>if a:\n    work()</code></pre>"))
+    assert f"```{language}\nif a:\n    work()\n```" in result.markdown
+
+
 @pytest.mark.parametrize("markup", [
     '<table><tr><td colspan="2">Combined</td></tr></table>',
     '<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>',

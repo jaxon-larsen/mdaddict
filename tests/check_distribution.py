@@ -36,7 +36,7 @@ def inspect(wheel: Path, sdist: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--extra", choices=["core", "pdf", "pdf-pymupdf", "office", "images", "html", "extended", "captions", "heif", "online", "all"], required=True)
+    parser.add_argument("--extra", choices=["core", "pdf", "pdf-pymupdf", "office", "images", "html", "extended", "captions", "heif", "svg", "jxl", "online", "all"], required=True)
     parser.add_argument("--dist", type=Path, default=Path(__file__).parents[1] / "dist")
     args = parser.parse_args()
     wheel = (args.dist / "mdaddict-0.1.0-py3-none-any.whl").resolve()

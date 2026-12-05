@@ -31,8 +31,9 @@ def _video_audio(path: Path, options: ExtractOptions) -> bytes:
     maximum = options.max_mb * 1024 * 1024
     with tempfile.TemporaryDirectory(prefix="mdaddict-audio-") as directory:
         destination = Path(directory) / "speech.wav"
-        run = subprocess.run([binary, "-nostdin", "-v", "error", "-i", str(path),
-                              "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+        run = subprocess.run([binary, "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+                              "-format_whitelist", "mov,avi,matroska,webm,flv,asf", "-i", str(path),
+                              "-vn", "-sn", "-dn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
                               "-fs", str(maximum + 1), str(destination)],
                              capture_output=True, timeout=options.timeout)
         if run.returncode or not destination.is_file():
@@ -75,7 +76,7 @@ def transcribe_media(path: Path, *, provider, options: ExtractOptions) -> Extrac
     data = _video_audio(path, options) if is_video else original
     response = provider.call(AIRequest(
         images=[], media=[MediaAttachment(data=data, mime_type="audio/wav" if is_video else AUDIO_TYPES[suffix],
-                                         filename="speech.wav" if is_video else path.name)],
+                                         filename="speech.wav" if is_video else path.name, normalized_pcm=is_video)],
         prompt="Transcribe the supplied speech faithfully. Preserve qualifications and numbers; do not summarize or infer visuals. Provide timed segments when available.",
         system="You transcribe audio. Mark inaudible or uncertain passages explicitly; never invent missing speech.",
         max_tokens=options.max_tokens, task="transcribe_audio"))

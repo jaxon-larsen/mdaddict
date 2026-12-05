@@ -40,7 +40,7 @@ jobs:
           "$env:ProgramFiles\Tesseract-OCR" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - run: python -m pip install build twine
       - name: Verify one frozen wheel and test snapshot
-        run: python tools/verify_distribution.py --profiles core pdf pdf-pymupdf office images html extended captions heif online all
+        run: python tools/verify_distribution.py --profiles core pdf pdf-pymupdf office images html extended captions heif svg jxl online all
       - uses: actions/upload-artifact@v4
         if: always()
         with:

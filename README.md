@@ -109,6 +109,11 @@ explicit opt-in: the upstream binary wheels bundle GPLv2 components. It is
 excluded from `all` pending a suitable decoder-build/license decision. See the
 [upstream bundled-library notice](https://github.com/bigcat88/pillow_heif/blob/master/LICENSES_bundled.txt).
 
+`images` uses Pillow's local raster decoders, including AVIF, WebP, TIFF, animated
+PNG and GIF, JPEG 2000, and PSD. The `svg` and `jxl` extras add static SVG and
+JPEG XL. SVG renders locally with external resources disabled. Camera RAW and
+formats that require a separate renderer can be exported to PNG, JPEG, or PDF first.
+
 `mdaddict --capabilities` prints the versioned extension/MIME catalog and current
 prerequisites. `ready` means configured prerequisites were found; each row's
 `verification` field separately records acceptance status. It does not certify
@@ -131,8 +136,9 @@ For audio, supply an adapter with `modalities = {"audio"}`. Its `AIRequest.media
 contains `MediaAttachment` bytes/MIME/name, and it returns `AIResponse` with
 optional `TranscriptSegment(text, start_seconds, end_seconds)` records. Existing
 image adapters default to `vision`. Video uses ffmpeg to extract one bounded
-mono audio track, then the same explicit provider. No video frames are sent or
-invented timestamps added. The adapter owns its model transport timeout;
+mono, 16 kHz, signed 16-bit PCM WAV audio track and marks the attachment with
+`normalized_pcm=True` so providers that accept this waveform can reuse it. The
+request carries audio only and timestamps come from the adapter. The adapter owns its model transport timeout;
 transcription is one request without automatic retries. A zero request budget
 forbids a fresh media transcription. Speech remains subject to source review.
 
@@ -161,7 +167,7 @@ metadata and tests the installed wheel outside the checkout. It retains logs,
 artifact SHA-256 values and an input fingerprint in `manifest.json`, and refuses
 to overwrite an existing evidence directory. Select a fresh `--out` for each run.
 For the complete optional-dependency matrix, use
-`--profiles core pdf pdf-pymupdf office images html extended captions heif online all`.
+`--profiles core pdf pdf-pymupdf office images html extended captions heif svg jxl online all`.
 The `all` check requires Pandoc and Tesseract on PATH. The `heif` check is an
 explicit codec opt-in; it does not add HEIF to the default `all` dependencies.
 CI uses the same command and uploads the receipts. These checks use authored
@@ -226,14 +232,20 @@ adds MarkItDown and Unstructured on identical PDF inputs.
 
 ## Supported formats and limits
 
-All existing formats are retained: PDF, PPTX, DOCX, local HTML, text/Markdown,
-CSV/TSV, XLSX, and supported raster images. Output uses GitHub-flavored Markdown,
+Core routes include PDF, PPTX, DOCX, local HTML, text/Markdown, CSV/TSV, XLSX,
+XLSM, and supported raster images. Output uses GitHub-flavored Markdown,
 LaTeX math, fenced code, and HTML for tables where required. Diagnostics describe
 actual source locations and Unicode offsets, not guessed semantic confidence.
 Image export and new output dialects remain deferred. Default `[pdf]` uses
 pypdfium2 and pypdf; optional `[pdf-pymupdf]` keeps PyMuPDF for hard cases.
 Optional AI repair requires an explicit developer-supplied adapter and is not
 part of the default conversion path.
+
+XLSM uses the same read-only openpyxl route as XLSX. It preserves formulas as
+expressions and omits macros. Pandoc converts reStructuredText (`.rst`) when it
+is available. The core keeps readable source text with a warning when Pandoc is
+absent. Ordinary HTML retains safe `language-*` labels on fenced code. For
+OpenDocument spreadsheets (`.ods`), export to XLSX or CSV first.
 
 PDFium retains source text but does not reconstruct tables or two-dimensional
 equations. Recognized mathematical notation, vector paths, nested PDF content,
@@ -286,7 +298,7 @@ wheel from its source distribution. Validate metadata with
 `python -m twine check --strict dist/*`.
 `python tests/check_distribution.py --extra core` verifies the installed
 wheel outside the checkout. Repeat for `pdf`, `pdf-pymupdf`, `office`, `images`,
-`html`, and `all`;
+`html`, `extended`, `captions`, `heif`, `svg`, `jxl`, `online`, and `all`.
 the `all` check requires Pandoc and Tesseract on PATH. The CI matrix covers
 Windows/Linux/macOS with Python 3.12/3.13. Declared support and configured CI are
 distinct from recorded results. See [release setup](RELEASING.md) for publishing

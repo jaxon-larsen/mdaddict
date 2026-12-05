@@ -1,5 +1,6 @@
 """Ingestion contract and maintained adapters, using only authored local data."""
 import base64
+from email import policy
 from email.message import EmailMessage
 from io import BytesIO
 import json
@@ -236,6 +237,43 @@ def test_detached_binary_signature_cannot_become_body_text(tmp_path):
     assert any(i.code == "mail_body_unavailable" for i in result.issues)
 
 
+@pytest.mark.parametrize("signed", [False, True], ids=["plain-mime", "multipart-signed"])
+def test_named_mail_uses_mime_charset_for_8bit_body(tmp_path, signed):
+    body = EmailMessage()
+    body.set_content("Café payé.", charset="iso-8859-1", cte="8bit")
+    mail = body
+    if signed:
+        mail = EmailMessage()
+        mail.set_type("multipart/signed")
+        mail.set_param("protocol", "application/pkcs7-signature")
+        mail.attach(body)
+        signature = EmailMessage()
+        signature.set_content(b"Opaque signature", maintype="application", subtype="pkcs7-signature")
+        mail.attach(signature)
+    mail["Subject"] = "Receipt"
+    path = tmp_path / "receipt.eml"
+    path.write_bytes(mail.as_bytes(policy=policy.SMTP))
+
+    result = extract(path, out_dir=tmp_path / "cache")
+    assert "Café payé." in result.markdown
+    assert "Opaque signature" not in result.markdown
+    assert any(issue.code == "mail_signature_unverified" for issue in result.issues) == signed
+    assert not any(issue.code == "mail_encoding_unresolved" for issue in result.issues)
+    if signed:
+        signature_entry = result.metadata["container"]["members"][-1]
+        assert signature_entry["kind"] == "signature" and signature_entry["status"] == "omitted"
+        assert signature_entry["bytes"] == len(b"Opaque signature")
+    replay = extract(path, out_dir=tmp_path / "cache")
+    assert replay.cache_hit and replay.markdown == result.markdown and replay.blocks == result.blocks
+
+
+def test_invalid_binary_email_is_rejected_before_decoding(tmp_path):
+    path = tmp_path / "invalid.eml"
+    path.write_bytes(b"\x00\xffnot a message")
+    with pytest.raises(ValueError, match="Cannot decode text"):
+        extract(path)
+
+
 def test_notebook_delegates_code_language_and_holds_outputs(tmp_path):
     pytest.importorskip("markitdown")
     path = tmp_path / "code.ipynb"
@@ -280,6 +318,34 @@ def test_heif_codec_is_explicit_and_untranscribed_content_is_partial(tmp_path):
     result = extract(path, options=ExtractOptions(ocr="off"))
     assert result.status == "partial" and result.blocks[0].source.unit == "frame"
     assert any(i.code == "image_text_unavailable" for i in result.issues)
+
+
+@pytest.mark.parametrize("suffix,format_,mode", [
+    (".avif", "AVIF", "RGB"), (".qoi", "QOI", "RGBA"), (".dds", "DDS", "RGBA"),
+    (".dib", "DIB", "RGB"), (".pfm", "PPM", "F"), (".xbm", "XBM", "1"),
+])
+def test_pillow_formats_preserve_image_evidence(tmp_path, suffix, format_, mode):
+    image = pytest.importorskip("PIL.Image")
+    path = tmp_path / ("diagram" + suffix)
+    image.new(mode, (32, 32)).save(path, format=format_)
+    result = extract(path, options=ExtractOptions(ocr="off"))
+    assert result.blocks[0].source.unit == "frame"
+    assert result.assets and "asset:" in result.markdown
+
+
+@pytest.mark.parametrize("suffix,module", [(".svg", "pillow_lunasvg"), (".jxl", "pillow_jxl")])
+def test_optional_image_decoder_preserves_evidence(tmp_path, suffix, module):
+    pytest.importorskip(module)
+    path = tmp_path / ("drawing" + suffix)
+    if suffix == ".svg":
+        path.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="48">'
+                        '<rect width="20" height="16" fill="black"/></svg>', encoding="utf-8")
+    else:
+        from PIL import Image
+        Image.new("RGB", (48, 32)).save(path, format="JXL")
+    result = extract(path, options=ExtractOptions(ocr="off"))
+    assert result.blocks[0].source.unit == "frame"
+    assert result.assets and "asset:" in result.markdown
 
 
 @pytest.mark.parametrize("suffix,raw", [(".srt", "1\n00:00:01,000 --> 00:00:02,500\nQualified words\n"),

@@ -4,6 +4,16 @@ from pathlib import Path
 import re
 
 
+def _code_language(pre):
+    code = pre.find("code", recursive=False)
+    for element in (code, pre) if code is not None else (pre,):
+        for class_name in element.get("class", ()):
+            match = re.fullmatch(r"language-([A-Za-z0-9_+.-]{1,40})", class_name)
+            if match:
+                return match.group(1)
+    return ""
+
+
 def convert_html(engine, path: Path) -> tuple[str, str]:
     if find_spec("markdownify") is None:
         return engine._pandoc(path), "pandoc"
@@ -33,5 +43,6 @@ def convert_html(engine, path: Path) -> tuple[str, str]:
         def convert_img(self, el, text, parent_tags):
             return engine.describe_image(None, el.get("alt", ""), f"image {el.get('src', '')}")
 
-    converter = Converter(heading_style="ATX", sub_symbol="<sub>", sup_symbol="<sup>", escape_misc=True)
+    converter = Converter(heading_style="ATX", sub_symbol="<sub>", sup_symbol="<sup>", escape_misc=True,
+                          code_language_callback=_code_language)
     return converter.convert_soup(soup), "markdownify"

@@ -50,6 +50,28 @@ def test_cache_replay_and_corruption_are_safe(tmp_path):
     assert source.read_text(encoding="utf-8") == first.markdown
 
 
+def test_first_cache_write_includes_the_public_input_diagnostics(tmp_path, monkeypatch):
+    from importlib import import_module
+    from mdaddict.strategy import load_extract
+
+    module = import_module("mdaddict.extract")
+    write = module.write_extract
+    paths = []
+
+    def record_write(result, out_dir):
+        path = write(result, out_dir)
+        paths.append(path)
+        return path
+
+    monkeypatch.setattr(module, "write_extract", record_write)
+    result = extract(b"Keep the source.", name="notes.unknown", out_dir=tmp_path)
+    path, = paths
+    persisted = load_extract(path)
+    assert persisted.source_name == result.source_name == "notes.unknown"
+    assert persisted.metadata["input_detection"] == result.metadata["input_detection"]
+    assert persisted.warnings == result.warnings
+
+
 def test_missing_format_dependency_has_an_install_instruction(tmp_path, monkeypatch):
     import mdaddict.dependencies as dependencies
     source = tmp_path / "source.pdf"

@@ -4,6 +4,7 @@ from __future__ import annotations
 import codecs
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+from email.parser import BytesHeaderParser
 import io
 import hashlib
 import json
@@ -16,12 +17,12 @@ from typing import BinaryIO
 import time
 import zipfile
 
-from .capabilities import LOCAL_TYPES, TEXT_TYPES, capabilities
+from .capabilities import HEIF_TYPES, IMAGE_TYPES, LOCAL_TYPES, RASTER_FORMAT_BY_SUFFIX, TEXT_TYPES, extensions_for_mime
 from .strategy import ExtractOptions
 
 InputSource = str | os.PathLike[str] | bytes | bytearray | BinaryIO
 
-DETECTION_REVISION = 1
+DETECTION_REVISION = 2
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,38 @@ def _encoding(data: bytes, encoding: str) -> str:
     return bom or "utf-8-sig"
 
 
+def _has_mime_headers(data: bytes) -> bool:
+    prefix = data[:8192]
+    separator = re.search(br"\r?\n\r?\n", prefix)
+    if separator is None:
+        return False
+    headers = BytesHeaderParser().parsebytes(prefix[:separator.start()])
+    return not headers.defects and ("MIME-Version" in headers or "Content-Type" in headers)
+
+
+def _iso_media_suffix(data: bytes, hint: str, mime: str) -> str:
+    if len(data) < 16 or data[4:8] != b"ftyp":
+        return ""
+    size = int.from_bytes(data[:4], "big")
+    if size < 16 or size > len(data) or size % 4:
+        return ""
+    major = data[8:12]
+    brands = {major, *(data[i:i + 4] for i in range(16, min(size, 256), 4))}
+    if brands & {b"avif", b"avis"}:
+        return ".avif"
+    if brands & {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs"}:
+        return ".heic"
+    if brands & {b"mif1", b"msf1"}:
+        return ".heif"
+    if major == b"M4A ":
+        return ".m4a"
+    if brands & {b"isom", b"iso2", b"iso5", b"iso6", b"mp41", b"mp42", b"avc1", b"dash"}:
+        if hint == ".m4a" or (not hint and mime in {"audio/mp4", "audio/x-m4a"}):
+            return ".m4a"
+        return ".mp4" if hint not in {".m4v", ".mov"} else hint
+    return ""
+
+
 def detect_input(data: bytes, *, name: str = "", content_type: str | None = None,
                  options: ExtractOptions | None = None) -> Detection:
     """Resolve reader without optional imports or acquisition; MIME is only a hint."""
@@ -69,13 +102,15 @@ def detect_input(data: bytes, *, name: str = "", content_type: str | None = None
         raise ValueError(f"Input exceeds --max-mb {options.max_mb}")
     hint = Path(name).suffix.lower()
     mime = (content_type or "").split(";", 1)[0].strip().lower()
-    mime_suffixes = {ext for cap in capabilities() if mime and mime in cap.mime_types for ext in cap.extensions}
+    mime_suffixes = extensions_for_mime(mime) if mime else frozenset()
     if hint not in LOCAL_TYPES:
         hint = next(iter(mime_suffixes)) if len(mime_suffixes) == 1 else ""
-    strong = ""
+    strong = _iso_media_suffix(data, hint, mime)
     for magic, suffix in ((b"%PDF-", ".pdf"), (b"\x89PNG\r\n\x1a\n", ".png"),
                           (b"\xff\xd8\xff", ".jpg"), (b"GIF87a", ".gif"), (b"GIF89a", ".gif"),
                           (b"II*\x00", ".tif"), (b"MM\x00*", ".tif"),
+                          (b"8BPS\x00\x01", ".psd"), (b"DDS \x7c\x00\x00\x00", ".dds"),
+                          (b"\xff\x0a", ".jxl"), (b"\x00\x00\x00\x0cJXL \r\n\x87\n", ".jxl"),
                           (b"fLaC", ".flac"), (b"{\\rtf", ".rtf")):
         if data.startswith(magic):
             strong = suffix
@@ -85,6 +120,8 @@ def detect_input(data: bytes, *, name: str = "", content_type: str | None = None
         declared_size, offset = struct.unpack_from("<I", data, 2)[0], struct.unpack_from("<I", data, 10)[0]
         if declared_size == len(data) and 26 <= offset <= len(data):
             strong = ".bmp"
+    if data.startswith(b"qoif") and len(data) >= 22 and data[12] in {3, 4} and data[13] in {0, 1}:
+        strong = ".qoi"
     if data.startswith(b"ID3") and len(data) >= 10 and data[3] in {2, 3, 4} and all(v < 128 for v in data[6:10]):
         strong = ".mp3"
     if data.startswith(b"RIFF") and len(data) >= 12:
@@ -107,8 +144,9 @@ def detect_input(data: bytes, *, name: str = "", content_type: str | None = None
                 if sum(item.file_size for item in members) > options.max_expanded_mb * 1024 * 1024:
                     raise ValueError("Expanded container exceeds resource limit")
                 names = {item.filename for item in members}
+                workbook = ".xlsm" if hint == ".xlsm" else ".xlsx"
                 candidates = [suffix for marker, suffix in (("word/document.xml", ".docx"),
-                    ("ppt/presentation.xml", ".pptx"), ("xl/workbook.xml", ".xlsx")) if marker in names]
+                    ("ppt/presentation.xml", ".pptx"), ("xl/workbook.xml", workbook)) if marker in names]
                 if "mimetype" in names:
                     member = archive.getinfo("mimetype")
                     if member.file_size > 256:
@@ -118,6 +156,8 @@ def detect_input(data: bytes, *, name: str = "", content_type: str | None = None
                         candidates.append(".epub")
                     elif kind == b"application/vnd.oasis.opendocument.text":
                         candidates.append(".odt")
+                    elif kind == b"application/vnd.oasis.opendocument.spreadsheet":
+                        raise ValueError("OpenDocument spreadsheets (.ods) are unsupported. Export as XLSX or CSV.")
                 if len(candidates) > 1:
                     raise ValueError("Ambiguous container: multiple document families")
                 strong = candidates[0] if candidates else ".zip"
@@ -126,6 +166,9 @@ def detect_input(data: bytes, *, name: str = "", content_type: str | None = None
     if data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
         if hint not in {".doc", ".ppt", ".xls", ".msg"}:
             raise ValueError("Ambiguous OLE container; supply a .doc, .ppt, .xls or .msg name")
+        strong = hint
+    if not strong and hint == ".eml" and _has_mime_headers(data):
+        # Let the MIME reader decode each part with its own declared charset.
         strong = hint
     encoding = _encoding(data, options.encoding)
     if not strong:
@@ -138,7 +181,9 @@ def detect_input(data: bytes, *, name: str = "", content_type: str | None = None
             else:
                 raise ValueError("Cannot decode text; specify encoding explicitly (no replacement characters inserted)") from error
         else:
-            if any(ord(c) < 32 and c not in "\t\r\n\f" for c in text):
+            # Some binary images decode as UTF-8 by chance. The named image
+            # decoder still validates those files.
+            if hint not in IMAGE_TYPES and any(ord(c) < 32 and c not in "\t\r\n\f" for c in text):
                 raise ValueError("Unknown binary content; no compatible reader detected")
             head = text.lstrip()[:8192]
             if re.match(r"(?is)(?:<!doctype\s+html\b|<html\b)", head):
@@ -157,8 +202,10 @@ def detect_input(data: bytes, *, name: str = "", content_type: str | None = None
     warnings = []
     supplied = Path(name).suffix.lower()
     # Alias extensions select the same reader and are kept stable across paths.
-    aliases = ({".jpg", ".jpeg", ".jpe"}, {".tif", ".tiff"}, {".html", ".htm", ".xhtml"})
-    if any(strong in group and supplied in group for group in aliases):
+    image_format = RASTER_FORMAT_BY_SUFFIX.get(strong)
+    aliases = (set(HEIF_TYPES), {".html", ".htm", ".xhtml"})
+    if (image_format and image_format == RASTER_FORMAT_BY_SUFFIX.get(supplied)
+            or any(strong in group and supplied in group for group in aliases)):
         strong = supplied
     if supplied and supplied != strong:
         warnings.append(f"Detected {strong} content differs from filename extension {supplied}; using {strong} reader")

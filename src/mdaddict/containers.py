@@ -220,7 +220,8 @@ def _extract_email(path, options):
                 output.child({"index": 1, "path": "body.html", "kind": "body"}, data, options)
         else:
             output.issue("mail_body_unavailable", "No readable plain-text or HTML mail body was found; metadata alone is incomplete.")
-        if message.get_content_type() == "multipart/signed" or path.suffix.lower() == ".p7s":
+        signed = message.get_content_type() == "multipart/signed" or path.suffix.lower() == ".p7s"
+        if signed:
             output.issue("mail_signature_unverified", "Cryptographic signatures were not validated; a detached P7S signature alone contains no readable mail body.")
         for attachment in message.iter_attachments():
             index = len(output.members) + 1
@@ -240,6 +241,13 @@ def _extract_email(path, options):
                     "hash_status": "unavailable: resource budget exceeded"})
                 output.issue("container_budget_exceeded", str(exc), index)
                 break
+            if attachment.get_content_type() in {"application/pkcs7-signature", "application/x-pkcs7-signature",
+                                                  "application/pgp-signature"}:
+                output.members.append({"index": index, "path": name, "kind": "signature", "status": "omitted",
+                                       "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
+                if not signed:
+                    output.issue("mail_signature_unverified", "The detached signature was retained by hash and was not verified.", index)
+                continue
             output.child({"index": index, "path": name, "kind": "attachment"}, data, options)
         result = output.result(budget)
         if body is not None and not any(b.kind != "metadata" and result.markdown[b.start:b.end].strip() for b in result.blocks):

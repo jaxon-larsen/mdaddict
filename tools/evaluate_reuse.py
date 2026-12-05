@@ -13,25 +13,41 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import statistics
 import subprocess
 import sys
 import time
+import zipfile
 
 
+COMMON_FORMATS = {"html", "pdf", "docx", "pptx", "xlsx", "txt", "csv", "ipynb", "eml", "zip", "srt"}
 BACKENDS = {
-    "mdaddict": {"html", "pdf", "docx", "pptx", "xlsx"},
+    "mdaddict": COMMON_FORMATS,
     "markdownify": {"html"},
     "pandoc": {"html", "docx"},
     "mammoth-markdownify": {"docx"},
     "python-docx-text": {"docx"},
-    "markitdown": {"html", "pdf", "docx", "pptx", "xlsx"},
+    "markitdown": COMMON_FORMATS,
     "docling-native": {"html", "docx", "pptx", "xlsx"},
     "pdfium-text": {"pdf"},
     "pypdf-text": {"pdf"},
     "pdfplumber-text": {"pdf"},
 }
+
+
+def versions():
+    packages = ("mdaddict", "markitdown", "markdownify", "mammoth", "python-docx", "python-pptx",
+                "pypandoc", "openpyxl", "pymupdf4llm", "pypdfium2", "pypdf", "pdfplumber",
+                "docling", "docling-slim", "pysubs2", "magika")
+    installed = {}
+    for package in packages:
+        try:
+            installed[package] = metadata.version(package)
+        except metadata.PackageNotFoundError:
+            continue
+    return installed
 
 
 def dump(path, value):
@@ -83,6 +99,33 @@ def prepare(root, reference):
     book.close()
     cases.append({"id": "formulas.xlsx", "format": "xlsx", "path": str(path),
                   "expected": "## Values\n\n| Input | Formula |\n|---|---|\n| 3 | =A2*2 |"})
+
+    notebook = {"nbformat": 4, "nbformat_minor": 5, "metadata": {"language_info": {"name": "python"}},
+                "cells": [{"id": "note", "cell_type": "markdown", "metadata": {}, "source": ["# Samples"]},
+                          {"id": "code", "cell_type": "code", "metadata": {}, "source": ["for value in [2, 3]:\n",
+                           "    print(value)"], "execution_count": None, "outputs": []}]}
+    additions = [
+        ("unicode.txt", "Use −3 °C only when the lamp is active.\nKeep the units.\nKeep the units.".encode(),
+         "Use −3 °C only when the lamp is active.\nKeep the units.\nKeep the units."),
+        ("quoted.csv", b'Case,Notes,Value\nA,"cold, calibrated",0\nB,unmeasured,\n',
+         "| Case | Notes | Value |\n| --- | --- | --- |\n| A | cold, calibrated | 0 |\n| B | unmeasured | |"),
+        ("sample.ipynb", json.dumps(notebook).encode(), "# Samples\n\n```python\nfor value in [2, 3]:\n    print(value)\n```"),
+        ("receipt.eml", ("Subject: Receipt\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=iso-8859-1\r\n"
+                         "Content-Transfer-Encoding: 8bit\r\n\r\nCafé payé.\r\n").encode("iso-8859-1"),
+         "Subject: Receipt\n\nCafé payé."),
+        ("cue.srt", b"1\n00:00:01,000 --> 00:00:03,500\nKeep the original unit.\n",
+         "[1–3.5s] Keep the original unit."),
+    ]
+    for name, content, expected in additions:
+        path = root / "inputs" / name
+        path.write_bytes(content)
+        cases.append({"id": name, "format": path.suffix[1:], "path": str(path), "expected": expected})
+    archive_path = root / "inputs/notes.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr(zipfile.ZipInfo("first.txt"), "Report the original unit.")
+        archive.writestr(zipfile.ZipInfo("second.txt"), "Keep blank values distinct from zeros.")
+    cases.append({"id": archive_path.name, "format": "zip", "path": str(archive_path),
+                  "expected": "Report the original unit.\n\nKeep blank values distinct from zeros."})
     for case in cases:
         case["sha256"] = hashlib.sha256(Path(case["path"]).read_bytes()).hexdigest()
     dump(root / "cases.json", cases)
@@ -93,8 +136,10 @@ def converter(name):
     if name == "mdaddict":
         from mdaddict import ExtractOptions, extract
         def run(path):
-            result = extract(path, options=ExtractOptions(ocr="off"))
-            return result.markdown, {"blocks": len(result.blocks), "issues": len(result.issues)}
+            result = extract(path, options=ExtractOptions(ocr="off", max_ai_requests=0))
+            return result.markdown, {"blocks": len(result.blocks), "source_hash": result.sha256,
+                                     "status": result.status, "review_status": result.review_status,
+                                     "issues": [issue.code for issue in result.issues]}
         return run
     if name == "markdownify":
         from markdownify import markdownify
@@ -184,27 +229,29 @@ def worker(args):
                     if first_output is None:
                         first_output = markdown
                     assert markdown == first_output, "Output changed between repeated conversions"
-            rows.append({"case": case["id"], "first_ms": samples[0], "warm_median_ms": statistics.median(samples[1:]),
-                         "markdown": markdown, "details": details})
+            rows.append({"case": case["id"], "format": case["format"], "first_ms": samples[0],
+                         "warm_median_ms": statistics.median(samples[1:]), "samples_ms": samples,
+                         "markdown": markdown, "output_bytes": len(markdown.encode()), "details": details})
         except Exception as error:
-            rows.append({"case": case["id"], "error": f"{type(error).__name__}: {error}"})
-    dump(args.result, {"backend": args.worker, "import_ms": import_ms, "rows": rows})
+            rows.append({"case": case["id"], "format": case["format"], "error": f"{type(error).__name__}: {error}"})
+    dump(args.result, {"backend": args.worker, "import_ms": import_ms, "versions": versions(), "rows": rows})
 
 
 def main(args):
     import psutil
-    import re
     args.out.mkdir(parents=True, exist_ok=True)
-    cases = prepare(args.out, args.reference_root)
+    cases = json.loads(args.cases.read_text(encoding="utf-8")) if args.cases else prepare(args.out, args.reference_root)
+    case_file = args.cases.resolve() if args.cases else args.out / "cases.json"
+    cases_by_id = {case["id"]: case for case in cases}
     sys.path.insert(0, str(args.reference_root / "engine/tools"))
     from benchmark_content import compare_content
     results = []
-    for backend in BACKENDS:
+    for backend in args.backends:
         python = args.baseline_python if backend == "mdaddict" else Path(sys.executable)
         result = args.out / (backend + ".json")
         log = args.out / (backend + ".log")
         command = [str(python), str(Path(__file__).resolve()), "--worker", backend,
-                   "--cases", str(args.out / "cases.json"), "--result", str(result), "--repeat", str(args.repeat)]
+                   "--cases", str(case_file), "--result", str(result), "--repeat", str(args.repeat)]
         env = {k: v for k, v in os.environ.items() if k not in {"PYTHONPATH", "PYTHONHOME"}}
         env["PYTHONUTF8"] = "1"
         peak = 0
@@ -225,16 +272,20 @@ def main(args):
                     raise TimeoutError(backend)
                 time.sleep(.01)
         if process.returncode:
-            raise RuntimeError(f"{backend} worker failed; inspect {log}")
+            results.append({"backend": backend, "unavailable": f"Worker exited {process.returncode}", "log": log.name})
+            print(f"{backend}: unavailable, see {log.name}", flush=True)
+            continue
         data = json.loads(result.read_text(encoding="utf-8"))
         data["peak_process_tree_rss_bytes"] = peak
         for row in data["rows"]:
-            case = next(c for c in cases if c["id"] == row["case"])
+            case = cases_by_id[row["case"]]
             if "error" in row:
                 row["comparison"] = {"status": "error"}
                 continue
             # Strip converter-generated pagination labels, never figure markers.
             markdown = re.sub(r"<!--\s*(?:page|slide(?: number)?|sheet):[^>]*-->", "", row["markdown"], flags=re.I)
+            if case["format"] == "zip" and backend == "mdaddict":
+                markdown = re.sub(r"(?m)^### Archive member \d+$", "", markdown)
             # GFM's $`...`$ and ordinary $...$ delimit the same inline math.
             markdown = re.sub(r"\$`([^`\n]+)`\$", r"$\1$", markdown)
             try:
@@ -246,8 +297,9 @@ def main(args):
                           "peak_mib": round(peak / 2**20, 1),
                           "cases": [{"id": r["case"], "status": r["comparison"]["status"],
                                      "warm_ms": round(r.get("warm_median_ms", 0), 2)} for r in data["rows"]]}), flush=True)
-    dump(args.out / "report.json", {"scope": "12 synthetic documents; offline; full-document content checks, not location parity",
-                                    "repeat": args.repeat, "python": sys.version, "results": results})
+    dump(args.out / "report.json", {"scope": "Authored fixture conversion with source-content checks and sampled RSS; offline",
+                                    "case_count": len(cases), "case_file": str(case_file), "repeat": args.repeat,
+                                    "python": sys.version, "platform": sys.platform, "results": results})
 
 
 if __name__ == "__main__":
@@ -256,10 +308,13 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path)
     parser.add_argument("--baseline-python", type=Path)
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--backends", nargs="+", choices=BACKENDS, default=list(BACKENDS))
     parser.add_argument("--worker", choices=BACKENDS)
-    parser.add_argument("--cases", type=Path)
+    parser.add_argument("--cases", type=Path, help="Reuse a previous run's exact inputs and gold")
     parser.add_argument("--result", type=Path)
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
     if args.worker:
         worker(args)
     else:

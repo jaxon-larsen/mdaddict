@@ -1,5 +1,6 @@
 """Source-grounded bounded intake and detection regression cases."""
 import hashlib
+import importlib
 import io
 import subprocess
 import sys
@@ -56,6 +57,29 @@ def test_container_detection_and_ambiguity():
     assert detect_input(b"%PDF-1.7\n", content_type="text/plain").warnings
 
 
+def test_open_document_spreadsheet_is_not_misclassified_as_a_generic_zip():
+    target = io.BytesIO()
+    with zipfile.ZipFile(target, "w") as archive:
+        archive.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
+        archive.writestr("content.xml", "<workbook/>")
+    with pytest.raises(ValueError, match=r"\.ods.*XLSX or CSV"):
+        detect_input(target.getvalue(), name="download.zip")
+
+
+def test_input_detection_does_not_probe_optional_dependencies(monkeypatch):
+    catalog = importlib.import_module("mdaddict.capabilities")
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("Input detection must use the static catalog")
+
+    monkeypatch.setattr(catalog, "find_spec", unexpected_probe)
+    monkeypatch.setattr(catalog.shutil, "which", unexpected_probe)
+    assert detect_input(b"plain text", name="notes.txt").suffix == ".txt"
+    assert detect_input(b"plain text", content_type="application/rss+xml").suffix == ".txt"
+    assert detect_input(b"plain text", content_type="application/x-ipynb+json").suffix == ".ipynb"
+    assert detect_input(b"%PDF-1.7\n", content_type="text/plain").warnings
+
+
 def test_unicode_and_explicit_encoding():
     for encoding in ("utf-8-sig", "utf-16", "utf-32"):
         data = "Probability β = ½\n".encode(encoding)
@@ -82,7 +106,6 @@ def test_rejections_and_bounded_read():
 
 
 def test_temporary_input_cleanup_on_reader_failure(monkeypatch):
-    import importlib
     module = importlib.import_module("mdaddict.extract")
     observed = []
     def fail(path, **kwargs):

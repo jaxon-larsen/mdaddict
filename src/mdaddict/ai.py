@@ -12,6 +12,8 @@ class MediaAttachment:
     data: bytes
     mime_type: str
     filename: str
+    # True only for decoder-produced mono, 16 kHz, signed 16-bit PCM WAV.
+    normalized_pcm: bool = False
 
 
 @dataclass(frozen=True)

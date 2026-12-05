@@ -73,22 +73,24 @@ enrichment are separate scopes that must be identified before comparing results.
 | Input family | Extensions | Upstream MarkItDown 0.1.9 Converter | mdaddict Implemented Route | Configured Prerequisites / Provider | Fixture Evidence | App Exposure | Known Omissions & Limits |
 |---|---|---|---|---|---|---|---|
 | Text & Code | .md, .txt, .py, .json, .yaml, .xml, .csv, etc. | PlainTextConverter | Native stdlib reader | Python stdlib | Existing test_format_parity, test_ingestion | Upload dropzone & file picker | Preserves source characters; no layout reconstruction |
+| reStructuredText | .rst | Plain text | Pandoc reader with a raw-source fallback | Pandoc optional | Declared-encoding, heading, code-language, and no-Pandoc controls | Capability-driven upload | Coarse document provenance with Pandoc. The core preserves source text and reports when conversion is unavailable. |
 | Delimited Tables | .csv, .tsv, .tab | CsvConverter | Native stdlib csv parser | Python stdlib | Existing test_ingestion, test_format_parity | Upload dropzone & file picker | Tabular structure preserved; formulas not evaluated |
-| HTML / Web | .html, .htm, .xhtml | HtmlConverter | Markdownify / Pandoc bridge | markdownify or Pandoc | Existing test_html_backend | Upload dropzone & file picker | External resources and dynamic scripts not fetched |
+| HTML / Web | .html, .htm, .xhtml | HtmlConverter | Markdownify / Pandoc bridge | markdownify or Pandoc | `test_html_backend` includes code-language and complex-markup controls | Upload dropzone & file picker | Ordinary HTML keeps safe `language-*` hints. External resources and dynamic scripts are not fetched. |
 | PDF Documents | .pdf | PdfConverter | pdfium / pypdfium2 / PyMuPDF | pypdfium2 (or PyMuPDF stack) | Existing test_pdfium, test_pdf_order, test_pdf_numeric | Upload dropzone & file picker | 2-D math and scanned vectors require review |
 | Word Documents | .docx | DocxConverter | XML-anchored Pandoc bridge | lxml, PIL, Pandoc | test_format_parity, packaging baseline | Upload dropzone & file picker | Visuals unresolved; macros/drawings not certified |
 | Presentations | .pptx | PptxConverter | python-pptx native reader | python-pptx, lxml, PIL | test_format_parity, procedures.pptx | Upload dropzone & file picker | Shapes/visuals require source review; no bitmap sidecars |
-| Modern Spreadsheets | .xlsx | XlsxConverter | openpyxl native reader | openpyxl | Existing test_ingestion | Upload dropzone & file picker | Formulas as expressions; styling/charts omitted |
+| Modern Spreadsheets | .xlsx, .xlsm | XlsxConverter | Read-only openpyxl reader | openpyxl | Workbook fixtures cover XLSM by filename and MIME type, including a zero and a formula | Capability-driven upload | Formulas are preserved as expressions. Macros, styling, and charts are omitted. |
 | Legacy Spreadsheets | .xls | XlsConverter | Delegated MarkItDown XlsConverter | markitdown==0.1.9, pandas, xlrd | test_xls_meaningful_content (synthetic BIFF8) | Capability-driven upload | Cached cell values only; formulas and drawings omitted |
 | Electronic Books | .epub | EpubConverter | Delegated MarkItDown EpubConverter | markitdown==0.1.9 | test_epub_spine_content_is_retained | Capability-driven upload | Spine text only; embedded visual/media omitted |
 | Notebooks | .ipynb | IpynbConverter | Delegated MarkItDown IpynbConverter | markitdown==0.1.9 | test_notebook_delegates_code_language | Capability-driven upload | Code/markdown cells only; outputs/attachments omitted |
 | Outlook Mail | .msg | OutlookMsgConverter | Delegated MarkItDown OutlookMsgConverter | markitdown==0.1.9, olefile | test_msg_meaningful_content (synthetic OLE) | Capability-driven upload | Plain text body only; attachments not extracted |
-| MIME Mail & Signatures | .eml, .p7s | None (mdaddict native) | Bounded container mail parser | Python stdlib email; selected HTML/attachment reader prerequisites | test_email_keeps_body, test_detached_binary_signature, container asset controls | Capability-driven upload | Selected body and supported attachments; alternative bodies/signatures unverified; detached binary signatures contain no body |
+| MIME Mail & Signatures | .eml, .p7s | None (mdaddict native) | Bounded container mail parser | Python stdlib email and the configured HTML or attachment readers | Plain and signed mail with 8-bit bodies, detached binary signatures, and container asset controls | Capability-driven upload | MIME charsets govern the selected body. Detached signature attachments are recorded by hash and excluded from Markdown. Alternative bodies and signatures remain unverified. |
 | RSS / Atom Feeds | .rss, .atom | RssConverter | Delegated MarkItDown RssConverter | markitdown==0.1.9 | test_feed_uses_maintained_reader | Capability-driven upload | Feed item body/titles only; dynamic links not fetched |
 | Container Archives | .zip | ZipConverter | Bounded member dispatcher | Python stdlib zipfile | test_archive_rebases_spans, recursive budget tests | Capability-driven upload | Supported members only; recursive budget limits apply |
 | Subtitles / Captions | .srt, .vtt | None (mdaddict native) | Local subtitle reader | pysubs2 | test_local_captions_have_exact_times | Capability-driven upload | Transcript text and segment timing only |
 | Images (Raster) | .png, .jpg, .jpeg, .tiff, .bmp, .webp, etc. | ImageConverter | Pillow / Tesseract | PIL, optional Tesseract | Existing test_ingestion, test_ocr_benchmark | Upload dropzone & file picker | OCR review needed; diagrams/spatial context uncertified |
-| HEIF Images | .heic, .heif | None | Pillow / pillow-heif | pillow_heif, PIL | Optional structural control; skipped without codec; fidelity acceptance pending | Capability-driven upload when installed | Codec requires pillow-heif; outside all; OCR needed for text |
+| HEIF Images | .heic, .heif, .hif, .heics, .heifs | None | Pillow / pillow-heif | pillow_heif, PIL | Structural control and rotated container OCR; representative phone photo fidelity pending | Capability-driven upload when installed | Outside all; OCR needed for text |
+| Static SVG and JPEG XL | .svg, .jxl | None | Pillow with LunaSVG or pillow-jxl-plugin | `svg` or `jxl` | Generated structural controls | Capability-driven upload when installed | SVG external resources and animation omitted; OCR needed for text |
 | Legacy Office | .doc, .ppt | None | LibreOffice headless bridge | LibreOffice (soffice/libreoffice) | test_legacy_readers | Capability-driven upload (disabled if missing) | Intermediate conversion; requires external LibreOffice |
 | Extended Readers | .odt, .rtf, .org, .adoc, .tex, etc. | None | Pandoc CLI bridge | Pandoc | test_legacy_readers | Capability-driven upload (disabled if missing) | Requires Pandoc; format-specific parser behavior |
 | Audio Files | .wav, .mp3, .flac, .ogg, etc. | AudioConverter | Explicit audio provider adapter | Explicit provider with 'audio' modality | Protocol doubles; real codec/speech acceptance pending | Unavailable (no app audio provider configured) | Speech transcript only; requires configured audio provider |
@@ -118,6 +120,99 @@ and known-omission cases. Compare meaningful content and structure under matched
 offline/provider settings. Preserve errors and holds in the denominator. A format
 with incomplete acceptance remains explicitly pending; a successful small control
 does not certify every codec, document variant or source page.
+
+### Offline converter comparison
+
+The 2026-12-04 run used 18 authored files across 11 formats on Windows and
+Python 3.12. The shared scorer compares ordered content, table cells and spans,
+fenced code, and equations. Matches are exact for these checks. Converter setup,
+warm conversion, sampled peak process-tree RSS, output bytes, review issues, and
+source blocks are recorded separately. The benchmark excludes cache writes from
+warm conversion, disables OCR and provider calls, and blocks Python network
+connections. The smaller comparison sets reflect each tool's selected formats.
+
+| Tool | Source checks passed | Median warm time across tested files | Peak RSS |
+|---|---:|---:|---:|
+| mdaddict after changes | 16/18 | 20.5 ms | 180 MiB |
+| MarkItDown 0.1.9 | 9/18 | 26.6 ms | 175 MiB |
+| Markdownify 1.2.3 (HTML) | 3/5 | 0.35 ms | 40 MiB |
+| Pandoc 3.10 (HTML and DOCX) | 5/8 | 133.5 ms | 139 MiB |
+| Mammoth 1.13 with Markdownify (DOCX) | 2/3 | 117 ms | 65 MiB |
+| python-docx 1.2 text probe (DOCX) | 2/3 | 6.9 ms | 65 MiB |
+
+The initial mdaddict median was 94.1 ms across the same files. Profiling exposed
+runtime discovery for every MIME lookup and two writes for a fresh cache result.
+Input detection now uses the static MIME catalog. Fresh results persist once,
+after input diagnostics and the display name are final. In a separate 12-repeat
+small-text check, uncached conversion went from 36.1 to 5.9 ms, forced conversion
+with a cache write went from 65.0 to 19.5 ms, and replay went from 52.4 to 21.1 ms.
+These are local timings on small inputs.
+
+Markdownify matched all three ordinary HTML controls. Pandoc also matched the
+complex table and MathML controls, so the existing split earns its cost on this
+sample. The two ordinary DOCX controls matched with Mammoth and python-docx plain
+text. Both Office algebra files held the same pictured equation with OCR off.
+Broader DOCX cases are needed before replacing the structured reader. mdaddict
+matched the authored spreadsheet formula, signed-mail intake controls in its
+tests, and the caption timing and ZIP order checks in the comparison. Record
+coverage by fixture before considering another reader. [MarkItDown source](https://github.com/microsoft/markitdown)
+and [Pandoc reader and writer reference](https://pandoc.org/MANUAL.html).
+
+The separate PDF comparison checks reading order, table structure, prose
+repetition, and text from a form. The 24-page mixed-layout probe measures speed
+and repeatability. It has no source gold. The mdaddict times are from the rerun
+after the intake fixes. The other rows are from the initial run.
+
+| PDF route | Source checks passed | Warm median across 7 controls | Warm median on 24 pages |
+|---|---:|---:|---:|
+| mdaddict with PyMuPDF | 7/7 | 17.7 ms | 25.9 s |
+| mdaddict with PDFium | 6/7, table held | 9.9 ms | 1.43 s |
+| MarkItDown | 5/7 | 53.6 ms | 3.90 s |
+| PyMuPDF4LLM | 5/7 | 5.9 ms | 4.68 s |
+| PDFium text probe | 5/7 | 1.4 ms | 0.058 s |
+| pypdf text probe | 5/7 | 0.9 ms | 0.411 s |
+| pdfplumber text probe | 4/7 | 3.5 ms | 2.83 s |
+
+PyMuPDF's mdaddict route varied between runs on the long probe. One captured
+pair differed in blank lines. A later pair moved text passages, so the timing
+remains marked unstable. PDFium's mdaddict route was stable
+on that probe and kept its extraction hold. Raw text runtimes help isolate parser
+cost. Evaluate table structure and usable review information before switching routes.
+
+Use `tools/evaluate_reuse.py` with the application checkout as `--reference-root`.
+Select the installed comparators with `--backends` and save a fresh `--out` for
+each run. Pass the earlier `cases.json` via `--cases` for a before-and-after
+comparison on identical bytes. The application repository's
+`engine/tools/evaluate_pdf_bakeoff.py` owns PDF probes. The local reports are
+under `out/converter-eval/{formats,formats-after,pdf,pdf-after}/report.json`.
+
+Run from the application checkout with Pandoc 3.10 on `PATH`.
+
+```powershell
+$benchPython = '../mdaddict/out/converter-eval/.venv/Scripts/python.exe'
+& $benchPython ../mdaddict/tools/evaluate_reuse.py --reference-root . `
+  --out ../mdaddict/out/converter-eval/replay-formats --baseline-python $benchPython `
+  --repeat 4 --backends mdaddict markitdown markdownify pandoc mammoth-markdownify python-docx-text
+& $benchPython engine/tools/evaluate_pdf_bakeoff.py --baseline-python $benchPython `
+  --out ../mdaddict/out/converter-eval/replay-pdf --repeat 4 `
+  --backends mdaddict mdaddict-pdfium markitdown pymupdf4llm pdfium-text pypdf-text pdfplumber-text
+```
+
+### Reader shortlist
+
+| Priority | Candidate | Acceptance before enabling |
+|---|---|---|
+| 1 | **`.ods` through optional Calamine.** Bounded intake now identifies the OpenDocument MIME marker and suggests XLSX or CSV. A direct Calamine probe read sheet names, a zero, a blank cell, and a cached formula value. | Reuse the workbook table renderer. Test multiple sheets, Unicode, leading blanks, cached and missing formula values, size limits, and a malformed package. Disclose cached-value and layout limits. [Calamine API](https://github.com/dimastbk/python-calamine) |
+| 2 | **JATS `.nxml` / `.jats` through Pandoc.** A local probe recovered headings and body text. | Recognize the JATS document type without treating generic XML as articles. Check references, internal links, tables, and useful diagnostics for unavailable images. [Pandoc readers](https://pandoc.org/MANUAL.html#option--from) |
+| 3 | **`.xlsb` through the same optional Calamine route.** | Qualify genuine binary workbooks separately. Check dates, cached formulas, blanks versus zeros, inherited size limits, and truthful reporting of unavailable structure. [Calamine format support](https://pandas.pydata.org/docs/reference/api/pandas.read_excel.html) |
+| Later | **`.odp` through the existing LibreOffice bridge.** | Use an isolated profile and the existing PPTX reader. Check slide order, lists, notes, and review issues. Label locators as belonging to the intermediate representation. [LibreOffice filters](https://help.libreoffice.org/latest/en-US/text/shared/guide/convertfilters.html) |
+
+For PDFs, `pdfplumber.find_tables()` recovered the exact ordinary ruled grid
+and found no tables in the multicolumn and prose controls. Qualify a narrow
+fallback on broader controls before combining it with PDFium. Measure reading
+order and repeatability with current PyMuPDF4LLM separately. For DOCX, use
+Mammoth and python-docx as comparisons on headings, lists, footnotes, and tables
+before changing the existing reader. [pdfplumber table API](https://github.com/jsvine/pdfplumber#extracting-tables)
 
 The pinned inventory, selected local-reader controls and application admission
 are implemented. Bounded bytes/stream/stdin intake and conservative content
@@ -165,6 +260,7 @@ Phase “good enough to pause mdaddict work”:
 | `[captions]` | Local SRT/WebVTT parsing |
 | `[online]` | Explicit YouTube caption acquisition |
 | `[heif]` | Explicit HEIC/HEIF codec integration; outside `all` |
+| `[svg]`, `[jxl]` | Local static SVG and JPEG XL readers; outside `all` |
 | `[all]` | PDFium + Office/HTML/images/extended/captions; excludes PyMuPDF, HEIF and mandatory model stacks |
 
 These extras and the capability catalog are implemented; installed availability

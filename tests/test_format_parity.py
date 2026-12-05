@@ -5,10 +5,11 @@ from importlib.util import find_spec
 import json
 from pathlib import Path
 import shutil
+from zipfile import ZipFile
 
 import pytest
 
-from mdaddict import ExtractOptions, extract
+from mdaddict import ExtractOptions, capabilities, extract
 
 
 ROOT = Path(__file__).parent / "fixtures"
@@ -73,6 +74,34 @@ def test_xlsx_remains_available_via_office_extra(tmp_path):
     result = extract(path)
     assert "=A2*2" in result.markdown and result.pages == 1
     result.validate_contract()
+
+
+def test_xlsm_uses_the_read_only_workbook_route_by_name_or_mime(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    path = tmp_path / "sheet.xlsx"
+    book = openpyxl.Workbook()
+    book.active.append(["Value", "Expression"])
+    book.active.append([0, "=A2+1"])
+    book.save(path)
+    book.close()
+    xlsm = tmp_path / "sheet.xlsm"
+    mime_type = "application/vnd.ms-excel.sheet.macroenabled.12"
+    with ZipFile(path) as source, ZipFile(xlsm, "w") as target:
+        for name in source.namelist():
+            body = source.read(name)
+            if name == "[Content_Types].xml":
+                body = body.replace(b"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+                                    b"application/vnd.ms-excel.sheet.macroEnabled.main+xml")
+            target.writestr(name, body)
+
+    row = next(row for row in capabilities() if ".xlsm" in row.extensions)
+    assert row.availability == "ready" and mime_type in row.mime_types
+    for result in (extract(xlsm), extract(xlsm.read_bytes(), content_type=mime_type)):
+        assert result.metadata["input_detection"]["suffix"] == ".xlsm"
+        assert result.extractor == "offline:openpyxl"
+        assert "| 0 | =A2+1 |" in result.markdown
+        assert any("macros" in warning for warning in result.warnings)
+        result.validate_contract()
 
 
 def test_local_ocr_when_runtime_is_installed(tmp_path):

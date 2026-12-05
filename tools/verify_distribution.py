@@ -10,7 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-PROFILES = ("core", "pdf", "pdf-pymupdf", "office", "images", "html", "extended", "captions", "heif", "online", "all")
+PROFILES = ("core", "pdf", "pdf-pymupdf", "office", "images", "html", "extended", "captions", "heif", "svg", "jxl", "online", "all")
 INPUTS = ("pyproject.toml", "README.md", "src", "tests", "tools/verify_distribution.py")
 
 

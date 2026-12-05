@@ -17,14 +17,14 @@ from mdaddict.intake import InputSource
 
 from mdaddict.strategy import ENGINE_REVISION, ExtractOptions, ExtractResult, filesystem_path, load_extract, normalize, sha256_file, write_extract
 
-from mdaddict.capabilities import TEXT_TYPES, IMAGE_TYPES, LOCAL_TYPES, AUDIO_TYPES, VIDEO_TYPES
+from mdaddict.capabilities import TEXT_TYPES, IMAGE_TYPES, LOCAL_TYPES, AUDIO_TYPES, VIDEO_TYPES, WORKBOOK_TYPES
 SUPPORTED = LOCAL_TYPES
 
 
 @lru_cache(maxsize=1)
 def dependency_versions() -> dict:
     versions = {}
-    for name in ("pypdfium2", "pymupdf", "pymupdf4llm", "pypdf", "python-pptx", "pillow", "openpyxl", "boto3", "markdownify", "beautifulsoup4", "markitdown", "pandas", "xlrd", "olefile", "pysubs2", "pillow-heif", "youtube-transcript-api"):
+    for name in ("pypdfium2", "pymupdf", "pymupdf4llm", "pypdf", "python-pptx", "pillow", "openpyxl", "boto3", "markdownify", "beautifulsoup4", "markitdown", "pandas", "xlrd", "olefile", "pysubs2", "pillow-heif", "pillow-lunasvg", "pillow-jxl-plugin", "youtube-transcript-api"):
         try:
             versions[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
@@ -70,7 +70,7 @@ def validate_input(path: Path, options: ExtractOptions) -> None:
         raise ValueError(f"Unsupported type {path.suffix!r}. Supported: {', '.join(sorted(SUPPORTED))}")
     if path.stat().st_size > options.max_mb * 1024 * 1024:
         raise ValueError(f"Input exceeds --max-mb {options.max_mb}")
-    if path.suffix.lower() in {".docx", ".pptx", ".xlsx"}:
+    if path.suffix.lower() in {".docx", ".pptx"} | WORKBOOK_TYPES:
         with zipfile.ZipFile(path) as archive:
             if sum(i.file_size for i in archive.infolist()) > options.max_mb * 1024 * 1024 * 20:
                 raise ValueError("Expanded Office document exceeds resource limit")
@@ -131,8 +131,6 @@ def _run_extraction(path, strategy, *, options, engine_factory, provider_setting
     from mdaddict.ingestion import describe_result
     describe_result(result, kind="file", path=path)
     result.elapsed_ms = round((time.perf_counter()-started)*1000, 2)
-    if out_dir:
-        write_extract(result, out_dir)
     return result
 
 

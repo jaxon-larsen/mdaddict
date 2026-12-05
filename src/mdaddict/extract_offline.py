@@ -13,21 +13,30 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
-from mdaddict.extract import IMAGE_TYPES, TEXT_TYPES
+from mdaddict.capabilities import HEIF_TYPES, IMAGE_TYPES, RASTER_FORMAT_BY_SUFFIX, TEXT_TYPES, WORKBOOK_TYPES
 from mdaddict.strategy import (ExtractOptions, ExtractResult, ExtractionIssue, SourceBlock,
     SourceLocator, comment, figure, normalize, table_markdown)
 
 
-def image_png(data: bytes) -> bytes:
+def normalized_image_png(source) -> bytes:
     from PIL import Image, ImageOps
+    if source.width * source.height > 40_000_000:
+        raise ValueError("Image exceeds 40 megapixels")
+    frame = ImageOps.exif_transpose(source)
+    if frame.has_transparency_data:
+        frame = frame.convert("RGBA")
+        frame = Image.alpha_composite(Image.new("RGBA", frame.size, "white"), frame)
+    frame = frame.convert("RGB")
+    frame.thumbnail((2400, 2400))
+    output = io.BytesIO()
+    frame.save(output, format="PNG")
+    return output.getvalue()
+
+
+def image_png(data: bytes) -> bytes:
+    from PIL import Image
     with Image.open(io.BytesIO(data)) as source:
-        if source.width * source.height > 40_000_000:
-            raise ValueError("Image exceeds 40 megapixels")
-        frame = ImageOps.exif_transpose(source).convert("RGB")
-        frame.thumbnail((2400, 2400))
-        output = io.BytesIO()
-        frame.save(output, format="PNG")
-        return output.getvalue()
+        return normalized_image_png(source)
 
 
 def render_page(page, dpi: int) -> bytes:
@@ -247,7 +256,7 @@ class OfflineExtractor:
 
     def _xlsx(self, path: Path) -> str:
         from openpyxl import load_workbook
-        book = load_workbook(path, read_only=True, data_only=False)
+        book = load_workbook(path, read_only=True, data_only=False, keep_vba=False)
         try:
             self.check_pages(len(book.worksheets))
             blocks = []
@@ -479,22 +488,28 @@ class OfflineExtractor:
         return "\n\n".join(blocks)
 
     def _image(self, path: Path) -> str:
-        if path.suffix.lower() in {".heic", ".heif"}:
+        suffix = path.suffix.lower()
+        if suffix in HEIF_TYPES:
             from pillow_heif import register_heif_opener
             register_heif_opener()
+            format_ = "HEIF"
+        elif suffix == ".svg":
+            import pillow_lunasvg  # noqa: F401 - register the Pillow decoder
+            format_ = "SVG"
+        elif suffix == ".jxl":
+            import pillow_jxl  # noqa: F401 - register the Pillow decoder
+            format_ = "JXL"
+        else:
+            format_ = RASTER_FORMAT_BY_SUFFIX[suffix]
         from PIL import Image
         blocks = []
         offset = 0
-        with Image.open(path) as source:
+        with Image.open(path, formats=(format_,)) as source:
             count = getattr(source, "n_frames", 1)
             self.check_pages(count)
             for idx in range(count):
                 source.seek(idx)
-                if source.width * source.height > 40_000_000:
-                    raise ValueError("Image exceeds 40 megapixels")
-                stream = io.BytesIO()
-                source.save(stream, format="PNG")
-                data = image_png(stream.getvalue())
+                data = normalized_image_png(source)
                 if self.options.ocr == "off":
                     text = figure(f"frame {idx+1}: OCR disabled")
                     self.warn("Image content unresolved (--ocr off)")
@@ -525,12 +540,19 @@ class OfflineExtractor:
         self.pages = 1
         self._cells = 0
         suffix = path.suffix.lower()
+        if suffix == ".rst":
+            if shutil.which("pandoc"):
+                from mdaddict.legacy import extract_legacy
+                return extract_legacy(path, self.options)
+            self.warn("reStructuredText kept as plain source. Install Pandoc to convert its formatting.")
         if suffix in TEXT_TYPES:
             body, backend = self._text(path), "plain"
         elif suffix in {".csv", ".tsv", ".tab"}:
             body, backend = self._csv(path), "csv"
-        elif suffix == ".xlsx":
+        elif suffix in WORKBOOK_TYPES:
             body, backend = self._xlsx(path), "openpyxl"
+            if suffix == ".xlsm":
+                self.warn("XLSM macros are omitted.")
         elif suffix == ".docx":
             body, backend = self._pandoc(path), "pandoc"
         elif suffix in {".html", ".htm", ".xhtml"}:
