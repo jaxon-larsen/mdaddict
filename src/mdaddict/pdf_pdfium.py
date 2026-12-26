@@ -36,6 +36,7 @@ def convert_pdf(adapter, path: Path) -> str:
     from pypdfium2 import raw as pdfium
     from mdaddict.extract_offline import pdf_math_present
     from mdaddict.pdf_forms import load_forms, form_markdown
+    from mdaddict.pdfium_tables import analyze_pdfium_page
 
     forms = load_forms(adapter, path)
     blocks = []
@@ -64,20 +65,17 @@ def convert_pdf(adapter, path: Path) -> str:
                         code, message, SourceLocator("page", idx + 1, element), [block_id], severity))
 
                 raw = _page_text(page)
-                images, structure = False, False
-                try:
-                    for obj in page.get_objects():
-                        if obj.type == pdfium.FPDF_PAGEOBJ_IMAGE:
-                            images = True
-                        elif obj.type != pdfium.FPDF_PAGEOBJ_TEXT:
-                            structure = True
-                except (pypdfium2.PdfiumError, ValueError, RuntimeError):
+                geom = analyze_pdfium_page(page, pdfium, pypdfium2.PdfiumError)
+                images, structure = geom.images, geom.unresolved_structure
+                if geom.inspection_failed:
                     issue("pdf_layout_unresolved", "page-object inspection failed; structure remains unverified", "unresolved")
-                if structure:
-                    # No new fraction/table recognizer: vector paths or Form
-                    # XObjects may encode relationships absent from plain text.
-                    # This deliberately also holds decorative vector content.
-                    issue("pdf_layout_unresolved", "vector or nested content may encode math/table relationships absent from plain text", "unresolved")
+                else:
+                    if geom.ambiguous_table:
+                        issue("pdf_table_structure_unresolved", "ruled-table geometry or ownership is ambiguous; layout remains unverified", "unresolved")
+                    if structure:
+                        # Non-decorative vectors or Form XObjects/shadings may encode
+                        # math/table relationships absent from plain text.
+                        issue("pdf_layout_unresolved", "vector or nested content may encode math/table relationships absent from plain text", "unresolved")
 
                 if adapter.options.ocr == "force" or (len(raw.strip()) < 20 and images):
                     if adapter.options.ocr == "off":
@@ -88,6 +86,16 @@ def convert_pdf(adapter, path: Path) -> str:
                         text = adapter.ocr_image(_render_png(page, max(adapter.options.dpi, 200)),
                                                  f"page {idx + 1}")
                         issue("pdf_ocr_review", "OCR transcription requires source review")
+                elif geom.tables and geom.markdown is not None:
+                    for table in geom.tables:
+                        adapter.check_cells(table.cell_count)
+                    text = geom.markdown
+                    if images:
+                        text += "\n\n" + figure(f"page {idx + 1}: embedded visual content not transcribed")
+                        issue("pdf_figure_unresolved",
+                              "embedded images may contain additional information", "unresolved")
+                    if "\ufffd" in text:
+                        issue("pdf_glyph_unresolved", "unreadable glyphs; use OCR or AI", "unresolved")
                 else:
                     text = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
                     if not text and images:
@@ -107,7 +115,8 @@ def convert_pdf(adapter, path: Path) -> str:
                     if "\ufffd" in text:
                         issue("pdf_glyph_unresolved", "unreadable glyphs; use OCR or AI", "unresolved")
 
-                if pdf_math_present(text) or "^" in text or "_" in text:
+                math_source = text if method == "ocr" else raw
+                if pdf_math_present(math_source) or "^" in math_source or "_" in math_source:
                     issue("pdf_math_unresolved", "mathematical notation requires verification of formula relationships on the PDFium text path", "unresolved")
 
                 if images or structure or any(i.source.index == idx + 1 and i.severity == "unresolved" for i in adapter.issues):

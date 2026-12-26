@@ -289,11 +289,13 @@ ffmpeg (video audio extraction). Their presence does not configure a provider.
   default installs, PyMuPDF optional or gone.
 - GFM pipe syntax is presentation; cell boundaries, relationships, empties,
   repetition and spans are the acceptance bar. Plain cell-word presence is insufficient.
-- PDFium holds unverified vector/nested content and recognized mathematical
-  notation. Decorative vectors can also trigger a hold; this guard does not
-  certify arbitrary text-only layout or formulas.
-- PDF AI repair currently requires explicit PyMuPDF selection plus the optional
-  `[pdf-pymupdf]` extra. A provider on the PDFium path raises an actionable error.
+- PDFium recovers complete ruled tables (including `rowspan`/`colspan`) via
+  `pdfium_tables.py` with zero extra dependencies and ignores clearly decorative
+  page rules, backgrounds, and border frames. Ambiguous grids, unverified
+  vectors/nested content, and recognized mathematical notation retain unresolved
+  holds; this guard does not certify arbitrary text-only layout or formulas.
+- Optional AI repair works on both PDFium and PyMuPDF paths without importing
+  the other backend.
 - The education application explicitly opts into `[all,pdf-pymupdf]`; public
   `[all]` remains permissive-only.
 - Retire or shrink custom native-math/geometry rules when the default engine

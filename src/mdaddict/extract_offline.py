@@ -86,6 +86,11 @@ def missing_decimal_tokens(native: str, markdown: str) -> list[str]:
 
 
 def pdf_math_present(text: str) -> bool:
+    """Detect math notation on raw source or OCR text.
+
+    Do not pass generated GFM tables here: '|' has Unicode category 'Sm' and
+    will falsely flag ordinary ruled tables as unresolved math.
+    """
     return bool(re.search(r"[=∑∫√∀∃⇒⇔⊕¬∧∨]|[⁰¹²³⁴⁵⁶⁷⁸⁹]", text)) or any(
         unicodedata.category(c) == "Sm" or 0x1D400 <= ord(c) <= 0x1D7FF for c in text)
 

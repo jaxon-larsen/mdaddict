@@ -37,6 +37,9 @@ Write thin native code **only** for simple, well-specified JSON/XML container gl
 | 8 | **Human-readable capabilities view** | Added `mdaddict --capabilities-text` while keeping `mdaddict --capabilities` JSON unchanged. |
 | 9a | **Skip cache fingerprinting when `out_dir` is `None`** | [`_run_extraction()`](../src/mdaddict/extract.py) skips `dependency_versions()`, `legacy_tool`, `ocr_data_identity()`, and `implementation_identity()` for uncached calls (while keeping `engine`/`strategy`/`suffix`/`options` metadata). Full invalidation stays active whenever `out_dir` is passed. |
 | 14 | **Remove `markitdown==0.1.9` and its transitive tree** | Replaced private MarkItDown converter imports with [`extended_readers.py`](../src/mdaddict/extended_readers.py): stdlib `json` (`.ipynb`, now core with zero extras), `xlrd` (`.xls`, drops `pandas`/`numpy` and `Pandas4Warning`), `zipfile`/`defusedxml`/`markdownify` (`.epub`, `.rss`/`.atom`), `olefile`/`charset-normalizer` (`.msg` with Windows codepage/CP1252/`iso2022_jp_ext` support), and `bs4`/`markdownify` (Wikipedia/Bing snapshots). Eliminates `markitdown`, `magika`, `onnxruntime`, `pandas`, `numpy`, `protobuf`, `flatbuffers`, `requests`, and `certifi` from `[extended]`/`[all]`. |
+| 11 | **Permissive ruled-table recovery on PDFium** | Added [`pdfium_tables.py`](../src/mdaddict/pdfium_tables.py) reusing `pypdfium2` paths/loose charboxes and shared `pdf_tables.render_grid_markdown()`. Zero new deps. Recovers `table-controls.pdf` page 1 (GFM pipe table, empty cell, zero, repeated rows) and page 3 (`colspan`/`rowspan` HTML table) with zero false tables on pages 4–5; holds ambiguous grids as `pdf_table_structure_unresolved`. |
+| 12 | **Reduce noisy `pdf_layout_unresolved` holds on PDFium** | Classifies wide horizontal divider rules (`>= 60%` width), large solid background fills / header-footer bars / behind-table zebra fills, and outer page borders (`>= 80%` W & H) as decorative while keeping strict holds on short fraction bars, blank boxes, curves, diagonals, Form XObjects, and shadings. |
+| 13 | **Enable optional `ai_provider` on PDFium** | Added `VisionExtractor._pdf_pdfium()` in [`extract_vision.py`](../src/mdaddict/extract_vision.py) reusing `pdfium_tables` and `_render_png()` with zero `pymupdf` imports; honors `max_ai_pages`, `max_ai_requests` (including `0`), `VisionRunner` caching, and `ai_transcription_review`. |
 
 ---
 
@@ -47,7 +50,7 @@ Write thin native code **only** for simple, well-specified JSON/XML container gl
 | # | Win | Current Friction | Change |
 |---|---|---|---|
 | 3 | **Remove remaining host-app leakage** | `"before assessed practice"` is asserted by `tests/test_format_parity.py`; `ExtractOptions` carries unused `model_id`/`region="us-east-1"`; `README.md` / `docs/` still mention *"the education app"* and backlog IDs. | Coordinate wording update in `extract_offline.py` + `tests/test_format_parity.py`; deprecate unused Bedrock-era `ExtractOptions` fields; rewrite `README.md` for standalone users first. |
-| 4 | **Flip `pdf_backend="auto"` to permissive-first** | `ExtractOptions.pdf_backend="auto"` currently prefers AGPL PyMuPDF if both extras are installed during transition. | Make `"auto"` prefer `pdfium` (requiring explicit `pdf_backend="pymupdf"` to opt into AGPL) once PDFium table recovery is qualified. |
+| 4 | **Flip `pdf_backend="auto"` to permissive-first** | `ExtractOptions.pdf_backend="auto"` currently prefers AGPL PyMuPDF if both extras are installed during transition. | Make `"auto"` prefer `pdfium` (requiring explicit `pdf_backend="pymupdf"` to opt into AGPL) only after qualifying `pdfium_tables` on real multi-page PDFs (including rotated pages, non-zero MediaBox origins, dense tables, and multi-column layouts) and updating the legacy `test_format_parity.py` baseline. |
 
 ### Tier 2 — CLI & Output Polish
 
@@ -61,9 +64,6 @@ Write thin native code **only** for simple, well-specified JSON/XML container gl
 
 | # | Win | Current Friction | Change |
 |---|---|---|---|
-| 11 | **Permissive table recovery on PDFium** | [`pdf_pdfium.py`](../src/mdaddict/pdf_pdfium.py) extracts plain text only (0/6 on table/matrix controls). | Qualify a bounded, permissive ruled-table extractor (e.g., optional `pdfplumber` `find_tables()` or minimal PDFium-line adapter) against existing table/multicolumn/prose controls; keep ambiguous grids held. |
-| 12 | **Reduce noisy `pdf_layout_unresolved` holds on PDFium** | Any non-text object (including decorative lines/fills) triggers `pdf_layout_unresolved`. | Classify obvious decorative vectors separately from potential math/table/diagram vectors while keeping strict holds on genuine ambiguity. |
-| 13 | **Enable optional `ai_provider` on PDFium** | `VisionExtractor` imports `pymupdf` directly even though PDFium already renders PNGs. | Decouple page/region rendering from `pymupdf` so explicit developer-supplied AI adapters work on the permissive default stack. |
 | 15 | **Isolate bespoke PyMuPDF geometry/math heuristics** | `fidelity_geometry.py` (994 LOC) and `native_math.py` (448 LOC) are heavy, PyMuPDF-coupled, and showed run-to-run variance on the 24-page probe. | Freeze new bespoke rule classes; keep isolated to `[pdf-pymupdf]` and add determinism checks on long multi-page PDFs. |
 
 ### Tier 4 — Ecosystem Polish (Later)

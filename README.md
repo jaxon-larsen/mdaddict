@@ -252,27 +252,30 @@ is available. The core keeps readable source text with a warning when Pandoc is
 absent. Ordinary HTML retains safe `language-*` labels on fenced code. For
 OpenDocument spreadsheets (`.ods`), export to XLSX or CSV first.
 
-PDFium retains source text but does not reconstruct tables or two-dimensional
-equations. Recognized mathematical notation, vector paths, nested PDF content,
-and failed object inspection retain source-linked unresolved holds. Decorative
-vectors may also be held. Text-only extraction does not prove row/column or
-formula relationships, and these checks are not a complete ambiguity detector.
-OCR rendering is capped at a 2,400-pixel longest side.
+PDFium recovers complete ruled tables (GFM pipe tables and HTML
+`rowspan`/`colspan` when merged, via `pdfium_tables.py` with zero extra
+dependencies) and skips clearly decorative vectors (wide horizontal rules,
+large solid background fills, and outer page borders). Ambiguous/L-shaped
+tables, non-decorative vectors, nested PDF objects, recognized mathematical
+notation, and failed object inspection retain source-linked unresolved holds.
+Two-dimensional equation reconstruction remains outside PDFium. Text-only
+extraction does not prove row/column or formula relationships, and these checks
+are not a complete ambiguity detector. OCR rendering is capped at a 2,400-pixel
+longest side.
 
 The optional PyMuPDF path preserves proven ruled-table row/column spans as HTML
 `rowspan`/`colspan`; ordinary rectangular tables remain GFM pipe tables. It reuses
 the existing native cell API and requires a complete, nonoverlapping grid.
 Ambiguous geometry or table mapping retains the original Markdown with a scoped
 `pdf_table_structure_unresolved` hold. External merged headers and borderless
-table discovery remain outside this correction. PDFium behavior and backend
-defaults are unchanged. Implementation revision `mdaddict-10` prevents old
+table discovery remain outside this correction. Backend defaults are unchanged
+(`pdf_backend="auto"` still prefers PyMuPDF if installed). Implementation revision `mdaddict-10` prevents old
 conversion caches from hiding the correction; retained source versions stay immutable.
 
-PDF AI repair currently requires both `[pdf-pymupdf]` and
-`ExtractOptions(pdf_backend="pymupdf")`. Supplying an AI adapter on the PDFium
-path raises an actionable `MissingDependencyError` before conversion or model
-calls; it does not select another backend. Omit `ai_provider` for offline PDFium.
-AI adapters for other supported formats retain their existing behavior.
+Optional AI repair works on both `[pdf]` (PDFium) and `[pdf-pymupdf]`
+(PyMuPDF) without importing the other backend. Omit `ai_provider` for offline
+conversion. AI adapters for other supported formats retain their existing
+behavior.
 
 The copied Office-math component is attributed in the shipped
 [third-party notice](src/mdaddict/_vendor/NOTICE), with its full Apache 2.0
@@ -315,8 +318,8 @@ configuration and remaining release prerequisites.
   directly instead of bare `python`.
 - Scope recursive file searches to `src`, `tests`, `docs`, and `tools` to skip
   `.venv` and `out`.
-- In Windows PowerShell 5.1, avoid nested-quote `python -c` f-strings; prefer
-  short script files or single-quoted Python snippets without inner quotes.
+- In Windows PowerShell 5.1, avoid nested-quote `python -c` strings; pipe a
+  here-string instead: `@' ... '@ | .venv\Scripts\python.exe -`.
 - Run targeted `pytest <file>` checks first before running `build`, `twine`, and
   `tests/check_distribution.py`. On machines without Pandoc or Tesseract on
   `PATH`, run `--extra core` and the other relevant profiles; `--extra all`

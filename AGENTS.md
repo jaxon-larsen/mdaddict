@@ -18,11 +18,12 @@ through the optional `html` and `extended` extras, with Pandoc retained for
 complex content.
 Public pdf/all extras use PDFium and exclude PyMuPDF; the education app opts into
 all,pdf-pymupdf explicitly for compatibility. Auto still prefers an installed
-PyMuPDF stack during transition. PDFium's vector/math capability guards retain
-unresolved holds; do not replace relationship checks with cell-word presence.
-PDF AI repair currently requires explicit PyMuPDF selection and its optional
-extra. A provider on the PDFium path must fail clearly before importing PyMuPDF
-or making model calls.
+PyMuPDF stack during transition. PDFium recovers complete ruled tables (including `rowspan`/`colspan`) and
+skips clearly decorative page rules, backgrounds, and border frames; ambiguous
+tables, non-decorative vectors, and math notation retain unresolved holds.
+Do not replace relationship checks with cell-word presence.
+Optional AI repair works on both PDFium and PyMuPDF paths without cross-importing
+the other backend.
 
 Keep the core standard-library-only. Import format dependencies lazily and keep
 them in optional extras. No automatic downloads, provider selection from the

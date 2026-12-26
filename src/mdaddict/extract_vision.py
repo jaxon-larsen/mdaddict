@@ -126,12 +126,124 @@ class VisionExtractor(OfflineExtractor):
                 chunks.append(f"<!-- frame: {idx+1} -->\n\n{text}")
         return "\n\n".join(chunks)
 
+    def _pdf_pdfium(self, path):
+        import pypdfium2
+        from pypdfium2 import raw as pdfium
+        from mdaddict.extract_offline import pdf_math_present
+        from mdaddict.pdf_forms import load_forms, form_markdown
+        from mdaddict.pdf_pdfium import _page_text, _render_png
+        from mdaddict.pdfium_tables import analyze_pdfium_page
+
+        forms = load_forms(self, path)
+        self.fidelity_records = []
+        self.office_ai_units = set()
+        page_drafts: list[str] = []
+        page_regions: list[list[Region]] = []
+        try:
+            doc = pypdfium2.PdfDocument(str(path))
+        except pypdfium2.PdfiumError as error:
+            message = str(error).lower()
+            if "password" in message or "encrypt" in message:
+                raise ValueError("Encrypted PDF: provide an unlocked copy") from error
+            raise
+        with doc:
+            self.check_pages(len(doc))
+            for idx in range(len(doc)):
+                page = doc[idx]
+                try:
+                    width, height = page.get_size()
+                    raw = _page_text(page)
+                    geom = analyze_pdfium_page(page, pdfium, pypdfium2.PdfiumError)
+                    reasons: list[str] = []
+                    if geom.inspection_failed:
+                        reasons.append("page-object inspection failed")
+                    elif geom.ambiguous_table:
+                        reasons.append("ruled-table geometry or ownership ambiguous")
+                    elif geom.unresolved_structure:
+                        reasons.append("non-decorative vector or nested content")
+                    if geom.tables and geom.markdown is not None:
+                        for table in geom.tables:
+                            self.check_cells(table.cell_count)
+                        draft = geom.markdown
+                    else:
+                        draft = raw.replace("\r\n", "\n").replace("\r", "\n").replace("\x0c", "\n").strip()
+                    if not draft and geom.images:
+                        reasons.append("embedded image content")
+                    elif not draft:
+                        reasons.append("vector-only or blank page")
+                    elif geom.images:
+                        reasons.append("embedded image content")
+                    if "\ufffd" in draft:
+                        reasons.append("unreadable glyphs")
+                    if pdf_math_present(raw) or "^" in raw or "_" in raw:
+                        reasons.append("mathematical notation requires verification")
+                    if self.options.ocr == "force":
+                        reasons.append("forced OCR/vision inspection")
+
+                    rect = (0.0, 0.0, float(width), float(height))
+                    regions: list[Region] = []
+                    if reasons or self.options.ai_mode == "all":
+                        reason = "; ".join(reasons) if reasons else "explicit all-page review"
+                        regions.append(Region(f"p{idx+1}-page", "page", rect, 0, len(draft), draft, bool(reasons), reason, {}))
+                    page_drafts.append(draft)
+                    page_regions.append(regions)
+                finally:
+                    page.close()
+
+            ranked = sorted((i for i, regs in enumerate(page_regions) if regs), key=lambda i: i)
+            selected = ranked[:self.options.max_ai_pages]
+            selected_set = set(selected)
+            deferred = [i for i in ranked if i not in selected_set]
+            self.selected_pages = sorted(i + 1 for i in selected)
+            self.deferred_ai_pages = sorted(i + 1 for i in deferred)
+            methods = ["native"] * len(doc)
+
+            for idx in ranked:
+                regions = page_regions[idx]
+                if idx not in selected_set:
+                    for region in regions:
+                        self._region_issue(idx, region, "ai_page_budget_deferred", "AI page budget exhausted")
+                    continue
+                page = doc[idx]
+                try:
+                    image_bytes = _render_png(page, max(200, self.options.dpi))
+                finally:
+                    page.close()
+                if len(image_bytes) > 3_500_000:
+                    for region in regions:
+                        self._region_issue(idx, region, "vision_region_unresolved", "Rendered PDFium page exceeds image budget")
+                    continue
+                patches, reason = repair_regions(self.runner, regions, [image_bytes])
+                if reason:
+                    for region in regions:
+                        self._region_issue(idx, region, "vision_region_unresolved", reason)
+                else:
+                    page_drafts[idx] = apply_patches(page_drafts[idx], patches)
+                    methods[idx] = "ai"
+                    for region in regions:
+                        self._region_issue(idx, region, "ai_transcription_review",
+                                           "AI region transcription requires source review", severity="review")
+
+            chunks = []
+            offset = 0
+            for idx, draft in enumerate(page_drafts):
+                text = draft + form_markdown(forms, idx + 1)
+                chunk = normalize(f"<!-- page: {idx + 1} -->\n\n{text.strip()}")
+                self.source_blocks.append(
+                    SourceBlock(f"page:{idx + 1}", "page", SourceLocator("page", idx + 1),
+                                offset, offset + len(chunk), methods[idx]))
+                offset += len(chunk) + 2
+                chunks.append(chunk)
+                self.fidelity_records.append({
+                    "page": idx + 1, "resolved_locally": not page_regions[idx],
+                    "regions": [{"id": r.id, "kind": r.kind, "bbox": list(r.bbox), "reason": r.reason}
+                                for r in page_regions[idx]],
+                })
+            return "\n\n".join(chunks)
+
     def _pdf(self, path):
         if self._resolve_pdf_backend() == "pdfium":
-            from mdaddict.dependencies import MissingDependencyError
-            raise MissingDependencyError(
-                "PDF AI repair currently requires pdf_backend='pymupdf' and mdaddict[pdf-pymupdf]. "
-                "Omit ai_provider to use offline PDFium conversion; no backend was switched.")
+            return self._pdf_pdfium(path)
         import pymupdf
         import pymupdf4llm
         from mdaddict.pdf_forms import load_forms, form_markdown

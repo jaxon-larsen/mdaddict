@@ -52,12 +52,20 @@ def native_table_markdown(table, rows):
             spans[r, c] = (r2 - r1, c2 - c1)
     if len(occupied) != height * width:
         raise AmbiguousTable("grid has positions without a cell owner")
+    if table.header.external and any(span != (1, 1) for span in spans.values()):
+        raise AmbiguousTable("external header relationships are not mapped")
+    return render_grid_markdown(rows, spans,
+                                external_header_names=table.header.names if table.header.external else None)
+
+
+def render_grid_markdown(rows, spans, *, external_header_names=None) -> str:
+    """Serialize a verified complete grid as GFM pipes or HTML when spans exist."""
     if all(span == (1, 1) for span in spans.values()):
         values = [["" if value is None else value for value in row] for row in rows]
-        if table.header.external:
-            values.insert(0, table.header.names)
+        if external_header_names is not None:
+            values.insert(0, external_header_names)
         return table_markdown(values)
-    if table.header.external:
+    if external_header_names is not None:
         raise AmbiguousTable("external header relationships are not mapped")
     output = ["<table>"]
     for r, values in enumerate(rows):
