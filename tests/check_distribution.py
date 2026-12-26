@@ -24,9 +24,22 @@ def inspect(wheel: Path, sdist: Path) -> None:
         assert not any("/tests/" in name or "__pycache__" in name for name in names)
         metadata = Parser().parsestr(archive.read("mdaddict-0.1.0.dist-info/METADATA").decode())
         assert metadata["Requires-Python"] == ">=3.12"
-        assert all("extra ==" in requirement for requirement in metadata.get_all("Requires-Dist", []))
+        assert metadata["License-Expression"] == "MIT"
+        assert "mdaddict-0.1.0.dist-info/licenses/LICENSE" in names
+        requirements = metadata.get_all("Requires-Dist", [])
+        assert all("extra ==" in requirement for requirement in requirements)
+        for requirement in requirements:
+            spec, _, marker = requirement.partition(";")
+            assert "==" not in spec, f"Unexpected exact pin in wheel metadata: {requirement}"
+            lowered = spec.lower()
+            for banned in ("markitdown", "magika", "onnxruntime", "pandas", "torch"):
+                assert banned not in lowered, f"Forbidden default/extra dependency: {requirement}"
+            if any(tag in marker for tag in ("extra == 'all'", "extra == 'extended'", "extra == 'pdf'")):
+                for restricted in ("pymupdf", "pillow-heif"):
+                    assert restricted not in lowered, f"Restricted dependency leaked into {marker.strip()}: {requirement}"
     with tarfile.open(sdist) as archive:
         names = archive.getnames()
+        assert any(name.endswith("/LICENSE") and name.count("/") == 1 for name in names)
         assert any(name.endswith("tests/installed_smoke.py") for name in names)
         assert any(name.endswith("src/mdaddict/_vendor/licenses/omml2latex-LICENSE") for name in names)
         assert not any(part in name for name in names for part in (

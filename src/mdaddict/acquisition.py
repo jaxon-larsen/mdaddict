@@ -142,7 +142,8 @@ def _caption_client(options):
         import requests
         from youtube_transcript_api import YouTubeTranscriptApi
     except ImportError as error:
-        raise RuntimeError("YouTube captions require mdaddict[online] (youtube-transcript-api 1.2.x)") from error
+        from .dependencies import MissingDependencyError
+        raise MissingDependencyError("YouTube captions require mdaddict[online] (youtube-transcript-api 1.2.x)") from error
     deadline = time.monotonic() + options.timeout
 
     class BoundedSession(requests.Session):

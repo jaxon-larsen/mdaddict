@@ -179,3 +179,153 @@ def test_asset_record_lifecycle_and_zero_bitmap_sidecars(tmp_path):
             assets=[asset, asset],
         )
 
+
+def test_uncached_extract_skips_cache_fingerprinting(tmp_path, monkeypatch):
+    import importlib
+    extract_module = importlib.import_module("mdaddict.extract")
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("Uncached extract should not compute cache fingerprints")
+
+    monkeypatch.setattr(extract_module, "dependency_versions", fail)
+    monkeypatch.setattr(extract_module, "ocr_data_identity", fail)
+    monkeypatch.setattr(extract_module, "implementation_identity", fail)
+    source = tmp_path / "notes.txt"
+    source.write_text("Fast path.\n", encoding="utf-8")
+    result = extract(source)
+    assert result.markdown == "Fast path.\n"
+    assert result.cache_key == ""
+    assert result.metadata["strategy"] == "offline"
+    assert "dependencies" not in result.metadata
+    assert "ocr_traineddata" not in result.metadata
+    assert "implementation" not in result.metadata
+    with pytest.raises(ValueError, match="Invalid OCR language name"):
+        extract(source, options=ExtractOptions(language="../evil"))
+
+
+def test_missing_tools_raise_missing_dependency_error(tmp_path, monkeypatch):
+    import builtins
+    import shutil
+    from mdaddict.acquisition import _caption_client
+    from mdaddict.extract_offline import OfflineExtractor
+    from mdaddict.media import _video_audio
+
+    monkeypatch.setattr(shutil, "which", lambda _tool: None)
+    engine = OfflineExtractor(ExtractOptions())
+    html = tmp_path / "page.html"
+    html.write_text("<p>hi</p>", encoding="utf-8")
+    with pytest.raises(MissingDependencyError, match="Pandoc"):
+        engine._pandoc(html)
+    with pytest.raises(MissingDependencyError, match="Tesseract"):
+        engine.ocr_image(b"png", "page 1")
+    with pytest.raises(MissingDependencyError, match="ffmpeg"):
+        _video_audio(tmp_path / "video.mp4", ExtractOptions())
+    real_import = builtins.__import__
+
+    def block_youtube(name, *args, **kwargs):
+        if name in {"requests", "youtube_transcript_api"}:
+            raise ImportError("blocked for test")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", block_youtube)
+    with pytest.raises(MissingDependencyError, match=r"mdaddict\[online\]"):
+        _caption_client(ExtractOptions())
+
+
+def test_docx_native_fallback_without_pandoc(tmp_path, monkeypatch):
+    from importlib.util import find_spec
+    import shutil
+    import zipfile
+
+    if find_spec("lxml") is None or find_spec("PIL") is None:
+        pytest.skip("office extra is absent")
+    monkeypatch.setattr(shutil, "which", lambda tool: None if tool == "pandoc" else "/bin/" + tool)
+
+    # 1. Fixture docx converts cleanly without Pandoc.
+    fixture = __import__("pathlib").Path(__file__).parent / "fixtures" / "measurement.docx"
+    fixture_result = extract(fixture, options=ExtractOptions(ocr="off"))
+    assert fixture_result.extractor == "offline:docx-native"
+    assert any(issue.code == "docx_pandoc_unavailable" for issue in fixture_result.issues)
+    assert fixture_result.markdown.strip()
+    fixture_result.validate_contract()
+
+    # 2. Authored docx covering heading, inline formatting, list, hyperlink, table, footnote, and OMML math.
+    doc_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Report</w:t></w:r></w:p>
+    <w:p>
+      <w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r>
+      <w:r><w:t> and </w:t></w:r>
+      <w:r><w:rPr><w:i/></w:rPr><w:t>italic</w:t></w:r>
+      <w:r><w:t> </w:t></w:r>
+      <w:hyperlink r:id="rId1"><w:r><w:t>ref</w:t></w:r></w:hyperlink>
+    </w:p>
+    <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item one</w:t></w:r></w:p>
+    <w:p><m:oMathPara><m:oMath><m:f><m:num><m:r><m:t>x</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></m:oMathPara></w:p>
+    <w:tbl>
+      <w:tr><w:tc><w:p><w:r><w:t>Key</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Val</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>42</w:t></w:r></w:p></w:tc></w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>"""
+    rels_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.org" TargetMode="External"/>
+</Relationships>"""
+    notes_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:footnote w:id="1"><w:p><w:r><w:t>Footnote text</w:t></w:r></w:p></w:footnote>
+</w:footnotes>"""
+    path = tmp_path / "sample.docx"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("word/document.xml", doc_xml)
+        archive.writestr("word/_rels/document.xml.rels", rels_xml)
+        archive.writestr("word/footnotes.xml", notes_xml)
+    result = extract(path, options=ExtractOptions(ocr="off"))
+    assert result.extractor == "offline:docx-native"
+    assert "# Report" in result.markdown
+    assert "**Bold** and *italic* [ref](https://example.org)" in result.markdown
+    assert "- Item one" in result.markdown
+    assert r"\frac{x}{2}" in result.markdown
+    assert "| Key | Val |" in result.markdown and "| A | 42 |" in result.markdown
+    assert "Footnote text" in result.markdown
+    assert any(b.kind == "table" for b in result.blocks)
+    assert any(issue.code == "docx_pandoc_unavailable" for issue in result.issues)
+    for block in result.blocks:
+        assert result.markdown[block.start:block.end].strip()
+    result.validate_contract()
+
+    # 3. BOM safety, w:sdt unwrapping, multiple oMath in oMathPara, and object/nested-table inside cells.
+    edge_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+  <w:body>
+    <w:p><w:r><w:t>\ufeffStart</w:t></w:r></w:p>
+    <w:sdt><w:sdtContent>
+      <w:p><w:r><w:t>Inside control</w:t></w:r></w:p>
+    </w:sdtContent></w:sdt>
+    <w:p><m:oMathPara>
+      <m:oMath><m:r><m:t>a</m:t></m:r></m:oMath>
+      <m:oMath><m:r><m:t>b</m:t></m:r></m:oMath>
+    </m:oMathPara></w:p>
+    <w:tbl><w:tr><w:tc>
+      <w:p><w:r><w:t>Cell</w:t></w:r><w:object/></w:p>
+      <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Nested</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+    </w:tc></w:tr></w:tbl>
+  </w:body>
+</w:document>"""
+    edge_path = tmp_path / "edges.docx"
+    with zipfile.ZipFile(edge_path, "w") as archive:
+        archive.writestr("word/document.xml", edge_xml)
+    edge_result = extract(edge_path, options=ExtractOptions(ocr="off"))
+    assert edge_result.markdown[edge_result.blocks[0].start:edge_result.blocks[0].end] == "Start"
+    assert "Inside control" in edge_result.markdown
+    assert "$$a$$" in edge_result.markdown and "$$b$$" in edge_result.markdown
+    assert "Nested" in edge_result.markdown
+    codes = {issue.code for issue in edge_result.issues}
+    assert {"docx_object_unresolved", "docx_table_nested_unresolved"} <= codes
+    edge_result.validate_contract()
+

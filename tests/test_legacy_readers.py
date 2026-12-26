@@ -55,7 +55,7 @@ def test_rst_has_a_plain_text_fallback_without_pandoc(monkeypatch):
 def test_legacy_doc_and_xls_local_bridges(tmp_path):
     if shutil.which("pandoc") is None:
         pytest.skip("Pandoc is absent")
-    pytest.importorskip("markitdown")
+    pytest.importorskip("xlrd")
     pytest.importorskip("openpyxl")
     from mdaddict.legacy import _soffice
     from openpyxl import Workbook

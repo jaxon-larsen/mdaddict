@@ -14,6 +14,7 @@ import unicodedata
 from pathlib import Path
 
 from mdaddict.capabilities import HEIF_TYPES, IMAGE_TYPES, RASTER_FORMAT_BY_SUFFIX, TEXT_TYPES, WORKBOOK_TYPES
+from mdaddict.dependencies import MissingDependencyError
 from mdaddict.strategy import (ExtractOptions, ExtractResult, ExtractionIssue, SourceBlock,
     SourceLocator, comment, figure, normalize, table_markdown)
 
@@ -216,7 +217,7 @@ class OfflineExtractor:
 
     def ocr_image(self, data: bytes, location: str) -> str:
         if not shutil.which("tesseract"):
-            raise RuntimeError(f"{location} needs OCR. Install Tesseract and language data, or set ocr='off' to retain an unresolved marker.")
+            raise MissingDependencyError(f"{location} needs OCR. Install Tesseract and language data, or set ocr='off' to retain an unresolved marker.")
         with tempfile.TemporaryDirectory(prefix="mdaddict-ocr-") as directory:
             path = Path(directory) / "image.png"
             path.write_bytes(data)
@@ -278,7 +279,7 @@ class OfflineExtractor:
             from mdaddict.docx_native import convert_docx
             return convert_docx(self, path)
         if not shutil.which("pandoc"):
-            raise RuntimeError("HTML needs mdaddict[html] for ordinary markup, or Pandoc for complex markup and the compatibility fallback.")
+            raise MissingDependencyError("HTML needs mdaddict[html] for ordinary markup, or Pandoc for complex markup and the compatibility fallback.")
         args = ["pandoc", "--sandbox", "--wrap=none", "-f", "html", "-t", "gfm+tex_math_dollars"]
         run = subprocess.run(args, input=self._text(path), encoding="utf-8", capture_output=True, timeout=self.options.timeout)
         if run.returncode:
@@ -336,11 +337,11 @@ class OfflineExtractor:
         has_pymupdf = find_spec("pymupdf") is not None and find_spec("pymupdf4llm") is not None
         if choice == "pdfium":
             if not has_pdfium:
-                raise RuntimeError("pdf_backend=pdfium requires pypdfium2; install mdaddict[pdf]")
+                raise MissingDependencyError("pdf_backend=pdfium requires pypdfium2; install mdaddict[pdf]")
             return "pdfium"
         if choice == "pymupdf":
             if not has_pymupdf:
-                raise RuntimeError("pdf_backend=pymupdf requires pymupdf and pymupdf4llm; install mdaddict[pdf-pymupdf]")
+                raise MissingDependencyError("pdf_backend=pymupdf requires pymupdf and pymupdf4llm; install mdaddict[pdf-pymupdf]")
             return "pymupdf"
         # auto: permissive pdfium when that is the only stack; if both extras are
         # installed (common during transition), keep PyMuPDF until callers opt in.
@@ -350,7 +351,7 @@ class OfflineExtractor:
             return "pymupdf"
         if has_pdfium:
             return "pdfium"
-        raise RuntimeError("PDF support requires pypdfium2 (mdaddict[pdf]) or pymupdf (mdaddict[pdf-pymupdf])")
+        raise MissingDependencyError("PDF support requires pypdfium2 (mdaddict[pdf]) or pymupdf (mdaddict[pdf-pymupdf])")
 
     def _pdf(self, path: Path) -> str:
         if self._resolve_pdf_backend() == "pdfium":
@@ -554,7 +555,11 @@ class OfflineExtractor:
             if suffix == ".xlsm":
                 self.warn("XLSM macros are omitted.")
         elif suffix == ".docx":
-            body, backend = self._pandoc(path), "pandoc"
+            if shutil.which("pandoc"):
+                body, backend = self._pandoc(path), "pandoc"
+            else:
+                from mdaddict.docx_native import convert_docx
+                body, backend = convert_docx(self, path), "docx-native"
         elif suffix in {".html", ".htm", ".xhtml"}:
             from mdaddict.html_native import convert_html
             body, backend = convert_html(self, path)

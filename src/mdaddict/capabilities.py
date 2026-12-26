@@ -69,7 +69,7 @@ _CATALOG = (
     Capability("text", "text", tuple(sorted(TEXT_TYPES - {".rst"})), ("text/plain", "text/markdown", "application/json", "application/x-ndjson", "application/xml", "text/x-python"), "stdlib", verification="existing_suite", limitations=("document-level structure only; layout geometry not certified",)),
     Capability("rst", "text", (".rst",), ("text/x-rst", "text/plain"), "Pandoc or plain source", verification="existing_suite", limitations=("Pandoc converts document structure; plain source is retained when Pandoc is absent",)),
     Capability("pdf", "document", (".pdf",), ("application/pdf",), "pdfium/pypdf", "pdf", ("pypdf", "PIL"), locator="page", verification="existing_suite", limitations=("math layout and scanned vectors need review",)),
-    Capability("docx", "document", (".docx",), ("application/vnd.openxmlformats-officedocument.wordprocessingml.document",), "native/Pandoc", "office", ("lxml", "PIL"), ("pandoc",), locator="paragraph", verification="existing_suite", limitations=("macros and complex drawings not certified",)),
+    Capability("docx", "document", (".docx",), ("application/vnd.openxmlformats-officedocument.wordprocessingml.document",), "Pandoc or native OOXML", "office", ("lxml", "PIL"), locator="paragraph", verification="existing_suite", limitations=("uses Pandoc when installed for full layout fidelity; native fallback handles text, headings, lists, tables, footnotes, images, and OMML equations",)),
     Capability("pptx", "presentation", (".pptx",), ("application/vnd.openxmlformats-officedocument.presentationml.presentation",), "python-pptx", "office", ("pptx", "lxml", "PIL"), locator="slide", verification="existing_suite", limitations=("slide visuals require source review",)),
     Capability("xlsx", "spreadsheet", (".xlsx",), ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",), "openpyxl", "office", ("openpyxl",), locator="sheet", verification="existing_suite", limitations=("formulas preserved as expressions; styling and charts omitted",)),
     Capability("xlsm", "spreadsheet", (".xlsm",), ("application/vnd.ms-excel.sheet.macroenabled.12",), "openpyxl", "office", ("openpyxl",), locator="sheet", verification="existing_suite", limitations=("formulas preserved as expressions; macros, styling and charts omitted",)),
@@ -79,12 +79,12 @@ _CATALOG = (
     Capability("heif", "image", HEIF_TYPES, ("image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"), "pillow-heif/Tesseract", "heif", ("PIL", "pillow_heif"), coverage="frame_text", locator="image", limitations=("codec requires pillow-heif; OCR transcription requires source review",)),
     Capability("svg", "image", (".svg",), ("image/svg+xml",), "LunaSVG/Tesseract", "svg", ("PIL", "pillow_lunasvg"), coverage="frame_text", locator="image", limitations=("static SVG only; external resources and animation omitted",)),
     Capability("jxl", "image", (".jxl",), ("image/jxl",), "pillow-jxl-plugin/Tesseract", "jxl", ("PIL", "pillow_jxl"), coverage="frame_text", locator="image", limitations=("OCR transcription requires source review",)),
-    Capability("xls", "spreadsheet", (".xls",), ("application/vnd.ms-excel",), "MarkItDown XlsConverter", "extended", ("markitdown", "pandas", "xlrd"), limitations=("cached cell values only; formulas and drawings omitted",)),
-    Capability("epub", "book", (".epub",), ("application/epub+zip",), "MarkItDown EpubConverter", "extended", ("markitdown",), limitations=("spine text only; images, media, and non-spine content omitted",)),
-    Capability("notebook", "notebook", (".ipynb",), ("application/x-ipynb+json",), "MarkItDown IpynbConverter", "extended", ("markitdown",), limitations=("code and markdown cells only; outputs and attachments omitted",)),
-    Capability("msg", "mail", (".msg",), ("application/vnd.ms-outlook",), "MarkItDown OutlookMsgConverter", "extended", ("markitdown", "olefile"), limitations=("plain text body only; attachments and rich bodies not extracted",)),
+    Capability("xls", "spreadsheet", (".xls",), ("application/vnd.ms-excel",), "xlrd", "extended", ("xlrd",), limitations=("cached cell values only; formulas and drawings omitted",)),
+    Capability("epub", "book", (".epub",), ("application/epub+zip",), "zipfile/defusedxml/markdownify", "extended", ("defusedxml", "bs4", "markdownify"), limitations=("spine text only; images, media, and non-spine content omitted",)),
+    Capability("notebook", "notebook", (".ipynb",), ("application/x-ipynb+json",), "stdlib json", limitations=("code and markdown cells only; outputs and attachments omitted",)),
+    Capability("msg", "mail", (".msg",), ("application/vnd.ms-outlook",), "olefile", "extended", ("olefile", "charset_normalizer"), limitations=("plain text body only; attachments and rich bodies not extracted",)),
     Capability("mail", "mail", (".eml", ".p7s"), ("message/rfc822", "application/pkcs7-signature"), "stdlib email", locator="part", limitations=("plain/HTML body only; cryptographic signatures unverified",)),
-    Capability("feeds", "web", (".rss", ".atom"), ("application/rss+xml", "application/atom+xml"), "MarkItDown RssConverter", "extended", ("markitdown",), limitations=("feed item body and titles only; dynamic links not fetched",)),
+    Capability("feeds", "web", (".rss", ".atom"), ("application/rss+xml", "application/atom+xml"), "defusedxml/markdownify", "extended", ("defusedxml", "bs4", "markdownify"), limitations=("feed item body and titles only; dynamic links not fetched",)),
     Capability("archive", "container", (".zip",), ("application/zip",), "bounded member dispatcher", locator="member", limitations=("supported members only; recursive budget limits apply",)),
     Capability("legacy-office", "document", (".doc", ".ppt"), ("application/msword", "application/vnd.ms-powerpoint"), "LibreOffice/native", "office", ("lxml", "PIL"), ("soffice",), limitations=("intermediate conversion; requires external LibreOffice",)),
     Capability("reader", "document", (".odt", ".rtf", ".org", ".adoc", ".asciidoc", ".tex", ".latex", ".opml", ".fb2", ".typ"), ("application/vnd.oasis.opendocument.text", "application/rtf", "text/rtf", "text/org", "text/x-tex"), "Pandoc", tools=("pandoc",), limitations=("requires external Pandoc; format-specific parser behavior",)),
@@ -92,7 +92,7 @@ _CATALOG = (
     Capability("audio", "audio", tuple(sorted(AUDIO_TYPES)), ("audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/flac", "audio/ogg", "audio/aac", "audio/x-ms-wma"), "explicit media provider", modality="audio", coverage="transcript", locator="segment_if_supplied", limitations=("speech transcript only; audio provider required",)),
     Capability("video", "video", tuple(sorted(VIDEO_TYPES)), ("video/mp4", "video/webm", "video/quicktime", "video/x-msvideo", "video/x-matroska"), "ffmpeg/explicit audio provider", tools=("ffmpeg",), modality="audio", coverage="audio_only", locator="segment_if_supplied", limitations=("audio track transcript only; video frames not analyzed",)),
     Capability("url", "remote", (), (), "explicit bounded HTTP acquisition", requires_network=True, limitations=("static artifact only; dynamic and linked content omitted",)),
-    Capability("specialized-web", "remote", (), (), "MarkItDown Wikipedia/Bing snapshots", "extended", ("markitdown",), requires_network=True, coverage="selected_static_content", limitations=("selected static content only; dynamic and linked content omitted",)),
+    Capability("specialized-web", "remote", (), (), "BeautifulSoup/Markdownify", "extended", ("bs4", "markdownify"), requires_network=True, coverage="selected_static_content", limitations=("selected static content only; dynamic and linked content omitted",)),
     Capability("youtube", "remote", (), (), "youtube-transcript-api", "online", ("youtube_transcript_api",), requires_network=True, coverage="captions_only", locator="segment", limitations=("captions only; video frames and audio track not analyzed",)),
 )
 
@@ -121,18 +121,8 @@ def capabilities(*, allow_network: bool = False, ai_provider=None, options=None)
     rows = []
     ocr_mode = getattr(options, "ocr", "auto") if options else "auto"
     pdf_backend = getattr(options, "pdf_backend", "auto") if options else "auto"
-    has_markitdown = find_spec("markitdown") is not None
-    markitdown_v019 = False
-    if has_markitdown:
-        try:
-            from importlib import metadata
-            markitdown_v019 = (metadata.version("markitdown") == "0.1.9")
-        except Exception:
-            markitdown_v019 = False
     for capability in _CATALOG:
         missing = ["module:" + m for m in capability.modules if find_spec(m) is None]
-        if "markitdown" in capability.modules and has_markitdown and not markitdown_v019:
-            missing.append("module:markitdown==0.1.9")
         for t in capability.tools:
             if t == "soffice":
                 if not has_soffice:

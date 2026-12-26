@@ -28,7 +28,8 @@ A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 def convert_docx(engine, path):
     from lxml import etree
     if not shutil.which("pandoc"):
-        raise RuntimeError("Pandoc is required for DOCX. Install it or use the Docker image.")
+        from mdaddict.docx_fallback import convert_docx_native
+        return convert_docx_native(engine, path)
     prefix = "MDADDICT" + uuid.uuid4().hex.upper()
     anchors = {}
     contexts = {}

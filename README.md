@@ -3,8 +3,8 @@
 Offline-first conversion of local files into Markdown, with optional source
 locations, extraction issues, and explicitly enabled developer-supplied AI.
 
-This is an unreleased working package; licensing and PyPI publication remain
-pending.
+This is an unreleased working package licensed under the [MIT License](LICENSE).
+PyPI publication and optional dependency-license review remain pending.
 
 The direction is broad MarkItDown-like input coverage plus stronger instructional
 fidelity for AI/wiki ingestion. Main input families have routes, but full parity,
@@ -45,8 +45,11 @@ conversion uses permissive pypdfium2 (+ pypdf for forms). Optional
 (`ExtractOptions(pdf_backend="pymupdf")` or `--pdf-backend pymupdf`). Ordinary
 HTML uses optional Markdownify. Native PowerPoint equations use a bounded,
 vendored, standard-library-only OMML parser.
-Pandoc is a separate requirement for DOCX, complex HTML (math, merged/nested
-tables and certain code cases), and unsupported PowerPoint equation structures.
+Pandoc is a separate optional requirement for highest-fidelity DOCX conversion,
+complex HTML (math, merged/nested tables and certain code cases), and
+unsupported PowerPoint equation structures. When Pandoc is absent, DOCX falls
+back to a native OOXML reader (`offline:docx-native`) using `lxml` and the
+vendored OMML parser, recording a `docx_pandoc_unavailable` review notice.
 Existing installations with Pandoc can still convert HTML without the HTML extra.
 Tesseract and language data are separate requirements for offline OCR.
 On Fedora, install the CLI and English data with
@@ -97,11 +100,11 @@ snapshot = ingest("https://example.com/document.pdf", kind="url", allow_network=
 video_captions = ingest("YOUTUBE_VIDEO_ID", kind="youtube", allow_network=True)
 ```
 
-`extended` installs the pinned MarkItDown 0.1.9 readers for XLS, EPUB, IPYNB,
-MSG and RSS/Atom, plus selected Wikipedia/Bing HTML snapshot readers. Only
-allowlisted converter classes are invoked. The default MarkItDown dispatcher,
-its implicit speech service, plugins and cloud document services are not used.
-MarkItDown's transitive dependencies are confined to this optional extra.
+`extended` installs small permissive readers (`xlrd`, `olefile`,
+`charset-normalizer`, `defusedxml`, and `markdownify`) for XLS, EPUB, MSG,
+RSS/Atom, and selected Wikipedia/Bing HTML snapshots, without MarkItDown,
+`pandas`, or ML runtime dependencies. Jupyter notebooks (`.ipynb`) use the
+standard library directly.
 Mail and bounded ZIP traversal use the standard library. DOC/PPT use a local
 LibreOffice bridge; additional document readers use Pandoc (3.10 is the tested
 version; older versions may lack readers). `heif` adds the HEIC/HEIF codec as an
@@ -115,9 +118,11 @@ JPEG XL. SVG renders locally with external resources disabled. Camera RAW and
 formats that require a separate renderer can be exported to PNG, JPEG, or PDF first.
 
 `mdaddict --capabilities` prints the versioned extension/MIME catalog and current
-prerequisites. `ready` means configured prerequisites were found; each row's
-`verification` field separately records acceptance status. It does not certify
-content fidelity or guarantee that a particular codec/provider can read an input.
+prerequisites as JSON; `--capabilities-text` prints a human-readable summary
+using `READY`, `OFFLINE`, `PROVIDER`, and `MISSING`. `ready` means configured
+prerequisites were found; each row's `verification` field separately records
+acceptance status. It does not certify content fidelity or guarantee that a
+particular codec/provider can read an input.
 Pass `options=ExtractOptions(...)` to inspect the intended configuration. Forced
 OCR requires Tesseract for PDF and Office readers as well as standalone images;
 the education API passes its server OCR setting before upload admission.
@@ -273,7 +278,7 @@ The copied Office-math component is attributed in the shipped
 [third-party notice](src/mdaddict/_vendor/NOTICE), with its full Apache 2.0
 license and [release hashes](src/mdaddict/_vendor/README.md). Its integration
 retains source locations, equation diagnostics and unresolved-content handling.
-This third-party license does not settle mdaddict's own pending project license.
+`mdaddict` itself is MIT-licensed (see [LICENSE](LICENSE)).
 
 ## Visual occurrences
 
@@ -303,6 +308,19 @@ the `all` check requires Pandoc and Tesseract on PATH. The CI matrix covers
 Windows/Linux/macOS with Python 3.12/3.13. Declared support and configured CI are
 distinct from recorded results. See [release setup](RELEASING.md) for publishing
 configuration and remaining release prerequisites.
+
+## Local development
+
+- On Windows with multiple Python installations, invoke `.venv\Scripts\python.exe`
+  directly instead of bare `python`.
+- Scope recursive file searches to `src`, `tests`, `docs`, and `tools` to skip
+  `.venv` and `out`.
+- In Windows PowerShell 5.1, avoid nested-quote `python -c` f-strings; prefer
+  short script files or single-quoted Python snippets without inner quotes.
+- Run targeted `pytest <file>` checks first before running `build`, `twine`, and
+  `tests/check_distribution.py`. On machines without Pandoc or Tesseract on
+  `PATH`, run `--extra core` and the other relevant profiles; `--extra all`
+  requires both binaries.
 
 ## Bytes, streams, stdin and detected formats
 

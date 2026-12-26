@@ -14,7 +14,8 @@ improves the package; vendor with documented provenance,
 dependency closure, license/notice review, and a demonstrated benefit.
 The copied OMML parser remains byte-identical to upstream; keep local validation
 and compatibility handling in office_math.py. Markdownify uses its public API
-through the optional html extra, with Pandoc retained for complex content.
+through the optional `html` and `extended` extras, with Pandoc retained for
+complex content.
 Public pdf/all extras use PDFium and exclude PyMuPDF; the education app opts into
 all,pdf-pymupdf explicitly for compatibility. Auto still prefers an installed
 PyMuPDF stack during transition. PDFium's vector/math capability guards retain
@@ -27,6 +28,8 @@ Keep the core standard-library-only. Import format dependencies lazily and keep
 them in optional extras. No automatic downloads, provider selection from the
 environment, or model calls without an explicitly supplied adapter. Preserve
 supported formats, source spans, issue semantics, and schema compatibility.
+When changing extras, license, or fallback backends, sync `README.md`,
+`RELEASING.md`, and `docs/target-plan.md`.
 
 Run `python -m build .` and `python -m twine check --strict dist/*` to validate
 artifacts. `python tests/check_distribution.py --extra core` verifies an installed

@@ -275,7 +275,6 @@ def test_invalid_binary_email_is_rejected_before_decoding(tmp_path):
 
 
 def test_notebook_delegates_code_language_and_holds_outputs(tmp_path):
-    pytest.importorskip("markitdown")
     path = tmp_path / "code.ipynb"
     path.write_text(json.dumps({"metadata": {"language_info": {"name": "julia"}}, "cells": [
         {"cell_type": "markdown", "source": ["# Source"]},
@@ -288,7 +287,9 @@ def test_notebook_delegates_code_language_and_holds_outputs(tmp_path):
 
 
 def test_feed_uses_maintained_reader(tmp_path):
-    pytest.importorskip("markitdown")
+    pytest.importorskip("defusedxml")
+    pytest.importorskip("bs4")
+    pytest.importorskip("markdownify")
     path = tmp_path / "feed.rss"
     path.write_text('<rss version="2.0"><channel><title>Source</title><item><title>Entry</title><description>Qualified content</description></item></channel></rss>')
     result = extract(path)
@@ -297,7 +298,9 @@ def test_feed_uses_maintained_reader(tmp_path):
 
 
 def test_epub_spine_content_is_retained_and_images_remain_held(tmp_path):
-    pytest.importorskip("markitdown")
+    pytest.importorskip("defusedxml")
+    pytest.importorskip("bs4")
+    pytest.importorskip("markdownify")
     path = tmp_path / "book.epub"
     path.write_bytes(zip_bytes({
         "mimetype": "application/epub+zip",
@@ -415,7 +418,8 @@ def test_url_retains_exact_bytes_and_does_not_reuse_another_origin(tmp_path, mon
 
 
 def test_specialized_page_uses_selected_reader_only(monkeypatch):
-    pytest.importorskip("markitdown")
+    pytest.importorskip("bs4")
+    pytest.importorskip("markdownify")
     import mdaddict.acquisition as acquisition
     raw = b'<html><h1 id="firstHeading">Authored title</h1><div id="mw-content-text"><p>Qualified source content</p></div></html>'
     monkeypatch.setattr(acquisition, "_download", lambda source, **kw: (raw, source, {"content-type": "text/html"}, []))
@@ -483,7 +487,6 @@ def test_youtube_keeps_caption_times_and_holds_visuals(monkeypatch):
 
 
 def test_xls_meaningful_content_and_cache_limits(tmp_path):
-    pytest.importorskip("markitdown")
     pytest.importorskip("xlrd")
     path = tmp_path / "sheet.xls"
     path.write_bytes(xls_bytes("AuthoredSheet", [[42.5, 100.0], [3.14, 0.0]]))
@@ -505,7 +508,6 @@ def test_xls_meaningful_content_and_cache_limits(tmp_path):
 
 
 def test_msg_binary_meaningful_content_and_omissions(tmp_path):
-    pytest.importorskip("markitdown")
     pytest.importorskip("olefile")
     msg_data = ole_bytes({
         "__properties_version1.0": b"\x00" * 32,
@@ -540,7 +542,9 @@ def test_msg_binary_meaningful_content_and_omissions(tmp_path):
 
 
 def test_atom_feed_meaningful_content(tmp_path):
-    pytest.importorskip("markitdown")
+    pytest.importorskip("defusedxml")
+    pytest.importorskip("bs4")
+    pytest.importorskip("markdownify")
     atom_xml = """<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <title>Physics News</title>
@@ -557,11 +561,8 @@ def test_atom_feed_meaningful_content(tmp_path):
     result.validate_contract()
 
 
-def test_capabilities_reflect_options_and_markitdown_version(monkeypatch):
-    from importlib import metadata
+def test_capabilities_reflect_options_and_optional_readers(monkeypatch):
     from importlib.util import find_spec
-    from mdaddict import MissingDependencyError
-    from mdaddict.delegated import _markitdown_reader
 
     # options.ocr == "off" does not require tesseract for image
     caps_off = capabilities(options=ExtractOptions(ocr="off"))
@@ -580,22 +581,75 @@ def test_capabilities_reflect_options_and_markitdown_version(monkeypatch):
     caps_pdfium = capabilities(options=ExtractOptions(pdf_backend="pdfium"))
     assert next(c for c in caps_pdfium if c.id == "pdf").availability in {"ready", "missing_dependency"}
 
-    if find_spec("markitdown") is not None:
-        # Wrong markitdown version reporting
-        monkeypatch.setattr(metadata, "version", lambda pkg: "0.2.0" if pkg == "markitdown" else "1.0.0")
-        caps_ver = capabilities()
-        xls_cap = next(c for c in caps_ver if c.id == "xls")
-        assert "module:markitdown==0.1.9" in xls_cap.missing
-        assert xls_cap.availability == "missing_dependency"
+    # Notebook uses stdlib json; docx has a native fallback without pandoc.
+    rows = {row.id: row for row in capabilities(options=ExtractOptions(ocr="off"))}
+    assert rows["notebook"].availability == "ready"
+    assert rows["notebook"].extra == ""
+    assert "tool:pandoc" not in rows["docx"].missing
+    assert rows["xls"].missing == (() if find_spec("xlrd") is not None else ("module:xlrd",))
+    monkeypatch.setattr("shutil.which", lambda _tool: None)
+    rows_no_tools = {row.id: row for row in capabilities(options=ExtractOptions(ocr="off"))}
+    assert "tool:pandoc" not in rows_no_tools["docx"].missing
+    assert rows_no_tools["docx"].availability == ("ready" if find_spec("lxml") and find_spec("PIL") else "missing_dependency")
 
-        # Reader raises MissingDependencyError on wrong version
-        with pytest.raises(MissingDependencyError, match="0.1.9"):
-            _markitdown_reader(".xls")
-    else:
-        caps_ver = capabilities()
-        xls_cap = next(c for c in caps_ver if c.id == "xls")
-        assert "module:markitdown" in xls_cap.missing
-        assert xls_cap.availability == "missing_dependency"
+
+def test_msg_cp1252_ansi_property_decoding(tmp_path):
+    pytest.importorskip("olefile")
+    import struct
+    props = b"\x00" * 32 + struct.pack("<IIII", (0x3FFD << 16) | 0x0003, 0, 1252, 0)
+    msg_data = ole_bytes({
+        "__properties_version1.0": props,
+        "__recip_version1.0_#00000000": b"\x00",
+        "__substg1.0_0037001E": "Résumé".encode("cp1252") + b"\x00",
+        "__substg1.0_1000001E": "Café output: 42".encode("cp1252") + b"\x00",
+    })
+    path = tmp_path / "legacy.msg"
+    path.write_bytes(msg_data)
+    result = extract(path)
+    assert "Résumé" in result.markdown
+    assert "Café output: 42" in result.markdown
+
+
+def test_atom_xhtml_escapes_text_and_preserves_xml_base(tmp_path):
+    pytest.importorskip("defusedxml")
+    pytest.importorskip("bs4")
+    pytest.importorskip("markdownify")
+    atom_xml = """<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Feed</title>
+  <entry>
+    <title>Math</title>
+    <content type="xhtml">Check a &lt; b <div xmlns="http://www.w3.org/1999/xhtml" xml:base="https://example.org/posts/"><a href="note.html">note</a></div> c &lt; d</content>
+  </entry>
+</feed>"""
+    path = tmp_path / "xhtml.atom"
+    path.write_text(atom_xml, encoding="utf-8")
+    result = extract(path)
+    assert "a < b" in result.markdown or r"a \< b" in result.markdown
+    assert "c < d" in result.markdown or r"c \< d" in result.markdown
+    assert "https://example.org/posts/note.html" in result.markdown
+    result.validate_contract()
+
+
+def test_notebook_null_source_and_xls_max_pages(tmp_path, monkeypatch):
+    nb = tmp_path / "null.ipynb"
+    nb.write_text(json.dumps({"cells": [{"cell_type": "markdown", "source": None}]}))
+    result = extract(nb)
+    assert "None" not in result.markdown
+
+    xlrd = pytest.importorskip("xlrd")
+    xls = tmp_path / "two.xls"
+    xls.write_bytes(xls_bytes("First", [[1]]))
+    assert "First" in extract(xls, options=ExtractOptions(max_pages=1)).markdown
+
+    class TwoSheetBook:
+        nsheets = 2
+        def release_resources(self):
+            pass
+
+    monkeypatch.setattr(xlrd, "open_workbook", lambda *_a, **_kw: TwoSheetBook())
+    with pytest.raises(ValueError, match="limit is 1"):
+        extract(xls, options=ExtractOptions(max_pages=1))
 
 
 @pytest.mark.parametrize("ocr", ["off", "auto", "force"])

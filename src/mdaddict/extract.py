@@ -24,7 +24,7 @@ SUPPORTED = LOCAL_TYPES
 @lru_cache(maxsize=1)
 def dependency_versions() -> dict:
     versions = {}
-    for name in ("pypdfium2", "pymupdf", "pymupdf4llm", "pypdf", "python-pptx", "pillow", "openpyxl", "boto3", "markdownify", "beautifulsoup4", "markitdown", "pandas", "xlrd", "olefile", "pysubs2", "pillow-heif", "pillow-lunasvg", "pillow-jxl-plugin", "youtube-transcript-api"):
+    for name in ("pypdfium2", "pymupdf", "pymupdf4llm", "pypdf", "python-pptx", "pillow", "openpyxl", "boto3", "markdownify", "beautifulsoup4", "defusedxml", "charset-normalizer", "xlrd", "olefile", "pysubs2", "pillow-heif", "pillow-lunasvg", "pillow-jxl-plugin", "youtube-transcript-api"):
         try:
             versions[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
@@ -36,6 +36,14 @@ def dependency_versions() -> dict:
         else:
             versions[binary] = "not-installed"
     return versions
+
+
+def _validate_ocr_language(options: ExtractOptions) -> list[str]:
+    languages = options.language.split("+")
+    if any(not language or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-/" for c in language)
+           or ".." in language or language.startswith("/") for language in languages):
+        raise ValueError("Invalid OCR language name")
+    return languages
 
 
 def ocr_data_identity(options: ExtractOptions) -> dict[str, str]:
@@ -55,10 +63,7 @@ def ocr_data_identity(options: ExtractOptions) -> dict[str, str]:
             match = re.search(r'available languages in "([^"]+)"', run.stdout + run.stderr)
             if match:
                 roots.append(Path(match[1]))
-    languages = options.language.split("+")
-    if any(not language or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-/" for c in language)
-           or ".." in language or language.startswith("/") for language in languages):
-        raise ValueError("Invalid OCR language name")
+    languages = _validate_ocr_language(options)
     return {language: next((sha256_file(root / f"{language}.traineddata") for root in roots
                             if (root / f"{language}.traineddata").is_file()), "not-installed") for language in languages}
 
@@ -93,31 +98,36 @@ def _run_extraction(path, strategy, *, options, engine_factory, provider_setting
     validate_input(path, options)
     require_format(path)
     source_sha = sha256_file(path)
+    if options.ocr != "off":
+        _validate_ocr_language(options)
     identity = {"engine": ENGINE_REVISION, "strategy": strategy, "suffix": path.suffix.lower(),
-                "options": asdict(options), "dependencies": dependency_versions()}
-    if path.suffix.lower() in {".doc", ".ppt"}:
-        from mdaddict.legacy import _soffice
-        executable = _soffice()
-        version = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=5, check=True)
-        identity["legacy_tool"] = {"binary": str(executable), "version": (version.stdout or version.stderr).strip()}
-    identity["ocr_traineddata"] = ocr_data_identity(options)
+                "options": asdict(options)}
     if provider_settings:
         identity["provider_settings"] = provider_settings
-    # Include the source revision of the engine so code-only Docker overlays cannot reuse stale extracts.
-    identity["implementation"] = implementation_identity(implementation_extra)
-    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
-    if out_dir and not force:
-        dest = filesystem_path(out_dir.resolve() / ".cache" / "extract" / source_sha / f"{key}.md")
-        try:
-            result = load_extract(dest, source_sha=source_sha, cache_key=key, identity=identity)
-            if sha256_file(path) != source_sha:
-                raise RuntimeError("Input changed during cache lookup")
-            result.source_name = path.name
-            result.cache_hit = True
-            result.elapsed_ms = round((time.perf_counter()-started)*1000, 2)
-            return result
-        except (OSError, ValueError, KeyError, TypeError):
-            pass  # Incomplete/corrupt cache is a miss, never trusted evidence.
+    key = ""
+    if out_dir is not None:
+        identity["dependencies"] = dependency_versions()
+        if path.suffix.lower() in {".doc", ".ppt"}:
+            from mdaddict.legacy import _soffice
+            executable = _soffice()
+            version = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=5, check=True)
+            identity["legacy_tool"] = {"binary": str(executable), "version": (version.stdout or version.stderr).strip()}
+        identity["ocr_traineddata"] = ocr_data_identity(options)
+        # Include the source revision of the engine so code-only Docker overlays cannot reuse stale extracts.
+        identity["implementation"] = implementation_identity(implementation_extra)
+        key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
+        if not force:
+            dest = filesystem_path(out_dir.resolve() / ".cache" / "extract" / source_sha / f"{key}.md")
+            try:
+                result = load_extract(dest, source_sha=source_sha, cache_key=key, identity=identity)
+                if sha256_file(path) != source_sha:
+                    raise RuntimeError("Input changed during cache lookup")
+                result.source_name = path.name
+                result.cache_hit = True
+                result.elapsed_ms = round((time.perf_counter()-started)*1000, 2)
+                return result
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # Incomplete/corrupt cache is a miss, never trusted evidence.
     engine = engine_factory(strategy, options)
     if strategy != "offline" and out_dir and not force:
         engine.region_cache_dir = out_dir.resolve() / ".cache" / "vision"

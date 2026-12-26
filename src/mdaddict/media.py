@@ -10,6 +10,7 @@ import tempfile
 import time
 
 from .ai import AIRequest, ProviderError, validate_provider, validate_response
+from .dependencies import MissingDependencyError
 from .strategy import ExtractOptions, ExtractResult, ExtractionIssue, SourceBlock, SourceLocator, normalize
 
 AUDIO_TYPES = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4",
@@ -27,7 +28,7 @@ def _timestamp(value) -> float:
 def _video_audio(path: Path, options: ExtractOptions) -> bytes:
     binary = shutil.which("ffmpeg")
     if binary is None:
-        raise RuntimeError("Video speech transcription requires ffmpeg on PATH; no download was attempted")
+        raise MissingDependencyError("Video speech transcription requires ffmpeg on PATH; no download was attempted")
     maximum = options.max_mb * 1024 * 1024
     with tempfile.TemporaryDirectory(prefix="mdaddict-audio-") as directory:
         destination = Path(directory) / "speech.wav"

@@ -77,15 +77,15 @@ enrichment are separate scopes that must be identified before comparing results.
 | Delimited Tables | .csv, .tsv, .tab | CsvConverter | Native stdlib csv parser | Python stdlib | Existing test_ingestion, test_format_parity | Upload dropzone & file picker | Tabular structure preserved; formulas not evaluated |
 | HTML / Web | .html, .htm, .xhtml | HtmlConverter | Markdownify / Pandoc bridge | markdownify or Pandoc | `test_html_backend` includes code-language and complex-markup controls | Upload dropzone & file picker | Ordinary HTML keeps safe `language-*` hints. External resources and dynamic scripts are not fetched. |
 | PDF Documents | .pdf | PdfConverter | pdfium / pypdfium2 / PyMuPDF | pypdfium2 (or PyMuPDF stack) | Existing test_pdfium, test_pdf_order, test_pdf_numeric | Upload dropzone & file picker | 2-D math and scanned vectors require review |
-| Word Documents | .docx | DocxConverter | XML-anchored Pandoc bridge | lxml, PIL, Pandoc | test_format_parity, packaging baseline | Upload dropzone & file picker | Visuals unresolved; macros/drawings not certified |
+| Word Documents | .docx | DocxConverter | XML-anchored Pandoc bridge with native OOXML fallback | lxml, PIL (Pandoc optional) | test_format_parity, packaging baseline, test_docx_native_fallback_without_pandoc | Upload dropzone & file picker | Native fallback handles text/headings/lists/tables/footnotes/images/OMML with review notice; visuals unresolved; macros/drawings not certified |
 | Presentations | .pptx | PptxConverter | python-pptx native reader | python-pptx, lxml, PIL | test_format_parity, procedures.pptx | Upload dropzone & file picker | Shapes/visuals require source review; no bitmap sidecars |
 | Modern Spreadsheets | .xlsx, .xlsm | XlsxConverter | Read-only openpyxl reader | openpyxl | Workbook fixtures cover XLSM by filename and MIME type, including a zero and a formula | Capability-driven upload | Formulas are preserved as expressions. Macros, styling, and charts are omitted. |
-| Legacy Spreadsheets | .xls | XlsConverter | Delegated MarkItDown XlsConverter | markitdown==0.1.9, pandas, xlrd | test_xls_meaningful_content (synthetic BIFF8) | Capability-driven upload | Cached cell values only; formulas and drawings omitted |
-| Electronic Books | .epub | EpubConverter | Delegated MarkItDown EpubConverter | markitdown==0.1.9 | test_epub_spine_content_is_retained | Capability-driven upload | Spine text only; embedded visual/media omitted |
-| Notebooks | .ipynb | IpynbConverter | Delegated MarkItDown IpynbConverter | markitdown==0.1.9 | test_notebook_delegates_code_language | Capability-driven upload | Code/markdown cells only; outputs/attachments omitted |
-| Outlook Mail | .msg | OutlookMsgConverter | Delegated MarkItDown OutlookMsgConverter | markitdown==0.1.9, olefile | test_msg_meaningful_content (synthetic OLE) | Capability-driven upload | Plain text body only; attachments not extracted |
+| Legacy Spreadsheets | .xls | XlsConverter | Direct xlrd reader | xlrd | test_xls_meaningful_content (synthetic BIFF8) | Capability-driven upload | Cached cell values only; formulas and drawings omitted |
+| Electronic Books | .epub | EpubConverter | zipfile / defusedxml / markdownify | defusedxml, bs4, markdownify | test_epub_spine_content_is_retained | Capability-driven upload | Spine text only; embedded visual/media omitted |
+| Notebooks | .ipynb | IpynbConverter | Native stdlib json reader | Python stdlib | test_notebook_delegates_code_language | Capability-driven upload | Code/markdown cells only; outputs/attachments omitted |
+| Outlook Mail | .msg | OutlookMsgConverter | Direct olefile reader | olefile, charset-normalizer | test_msg_meaningful_content, test_msg_cp1252_ansi_property_decoding | Capability-driven upload | Plain text body only; attachments not extracted |
 | MIME Mail & Signatures | .eml, .p7s | None (mdaddict native) | Bounded container mail parser | Python stdlib email and the configured HTML or attachment readers | Plain and signed mail with 8-bit bodies, detached binary signatures, and container asset controls | Capability-driven upload | MIME charsets govern the selected body. Detached signature attachments are recorded by hash and excluded from Markdown. Alternative bodies and signatures remain unverified. |
-| RSS / Atom Feeds | .rss, .atom | RssConverter | Delegated MarkItDown RssConverter | markitdown==0.1.9 | test_feed_uses_maintained_reader | Capability-driven upload | Feed item body/titles only; dynamic links not fetched |
+| RSS / Atom Feeds | .rss, .atom | RssConverter | defusedxml / markdownify | defusedxml, bs4, markdownify | test_feed_uses_maintained_reader, test_atom_feed_meaningful_content | Capability-driven upload | Feed item body/titles only; dynamic links not fetched |
 | Container Archives | .zip | ZipConverter | Bounded member dispatcher | Python stdlib zipfile | test_archive_rebases_spans, recursive budget tests | Capability-driven upload | Supported members only; recursive budget limits apply |
 | Subtitles / Captions | .srt, .vtt | None (mdaddict native) | Local subtitle reader | pysubs2 | test_local_captions_have_exact_times | Capability-driven upload | Transcript text and segment timing only |
 | Images (Raster) | .png, .jpg, .jpeg, .tiff, .bmp, .webp, etc. | ImageConverter | Pillow / Tesseract | PIL, optional Tesseract | Existing test_ingestion, test_ocr_benchmark | Upload dropzone & file picker | OCR review needed; diagrams/spatial context uncertified |
@@ -254,9 +254,9 @@ Phase “good enough to pause mdaddict work”:
 | `[pdf]` | **pypdfium2 + pypdf + Pillow** — default PDF |
 | `[pdf-pymupdf]` | Optional PyMuPDF / PyMuPDF4LLM for hard layout/math/render until removed |
 | `[office]` | python-pptx, openpyxl, lxml; equations via focused OMML (vendored/copied parsers) |
-| `[html]` | markdownify; external Pandoc handles complex HTML and is required by the DOCX bridge |
+| `[html]` | markdownify; external Pandoc handles complex HTML and highest-fidelity DOCX |
 | `[images]` | Pillow; system Tesseract for OCR |
-| `[extended]` | Pinned MarkItDown readers for XLS/EPUB/IPYNB/MSG/feeds |
+| `[extended]` | xlrd, olefile, charset-normalizer, defusedxml, markdownify for XLS/EPUB/MSG/feeds/snapshots (`.ipynb` is stdlib) |
 | `[captions]` | Local SRT/WebVTT parsing |
 | `[online]` | Explicit YouTube caption acquisition |
 | `[heif]` | Explicit HEIC/HEIF codec integration; outside `all` |
