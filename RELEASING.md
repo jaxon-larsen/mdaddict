@@ -24,8 +24,10 @@ Adding a pending publisher does not reserve the project name or upload a release
 Complete the dependency-license review before release. `mdaddict` declares
 `MIT` in `LICENSE`, `project.license`, and `project.license-files = ["LICENSE"]`.
 Keep `src/mdaddict/_vendor/NOTICE`, its README and the full upstream license in
-both distribution artifacts. `[pdf]` and `[all]` use PDFium; the optional
-`[pdf-pymupdf]` stack remains under dependency-license review. Verify clean
+both distribution artifacts. `[pdf]` and `[all]` use PDFium, and `pdf_backend="auto"` prefers PDFium when
+installed (falling back to PyMuPDF only when PDFium is absent); the optional
+`[pdf-pymupdf]` stack remains under dependency-license review and requires
+explicit `pdf_backend="pymupdf"` when both stacks are installed. Verify clean
 permissive-only installs and their unresolved-content behavior before release.
 
 Commit and push the prepared sources and workflows to `main`. Run the cross-platform checks and inspect

@@ -31,7 +31,10 @@ def test_pre_migration_output_and_source_spans_with_reviewed_math_spacing(case, 
     else:
         source = tmp_path / ("input" + case["suffix"])
         source.write_text(case["input"], encoding="utf-8")
-    result = asdict(extract(source, options=ExtractOptions(ocr="off")))
+    # The captured PDF baseline targets the optional legacy backend; pass it
+    # explicitly now that auto prefers permissive PDFium.
+    options = ExtractOptions(ocr="off", pdf_backend="pymupdf") if case["suffix"] == ".pdf" else ExtractOptions(ocr="off")
+    result = asdict(extract(source, options=options))
     expected = deepcopy(case["result"])
     if result["assets"] or case["path"] == "algebra.pptx":
         # Approved additive asset contract: replace only legacy figure markers,
@@ -49,7 +52,7 @@ def test_pre_migration_output_and_source_spans_with_reviewed_math_spacing(case, 
             assert before.startswith("<!-- fig:") and before.endswith("-->")
             edits.append((before, f"![{asset['description']}](asset:{asset['asset_id']})"))
             expected["issues"].append({"code": "asset_context_unresolved",
-                "message": "Visual meaning requires comparison against the original before assessed practice",
+                "message": "Visual meaning requires comparison against the original source",
                 "source": asset["locator"], "block_ids": asset["block_ids"], "severity": "unresolved"})
         original = expected["markdown"]
         offsets = []

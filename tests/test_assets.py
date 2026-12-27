@@ -93,3 +93,60 @@ def test_pdf_vector_page_keeps_a_stable_text_first_reference(tmp_path):
     assert f'(asset:{result.assets[0].asset_id})' in result.markdown
     assert result.status == 'partial'
     assert not list((tmp_path/'out').rglob('*.png'))
+
+
+def test_export_assets_dir_rewrites_links_and_keeps_cache_pure(tmp_path):
+    pypdf = pytest.importorskip('pypdf')
+    pytest.importorskip('pypdfium2')
+    pytest.importorskip('PIL.Image')
+    from pathlib import Path
+    from pypdf.generic import DecodedStreamObject, NameObject
+    from mdaddict import clean_markdown, to_markdown
+
+    writer = pypdf.PdfWriter()
+    page = writer.add_blank_page(200, 200)
+    commands = DecodedStreamObject()
+    commands.set_data(b'20 20 m 150 150 l S')
+    page[NameObject('/Contents')] = writer._add_object(commands)
+    source = tmp_path / 'vector.pdf'
+    writer.write(source)
+    writer.close()
+
+    cache_dir = tmp_path / 'cache'
+    assets_dir = tmp_path / 'assets'
+    md_path = tmp_path / 'doc.md'
+    result = extract(
+        source,
+        options=ExtractOptions(pdf_backend='pdfium', ocr='off'),
+        out_dir=cache_dir,
+        export_assets_dir=assets_dir,
+        asset_link_base=md_path.parent,
+    )
+    asset = result.assets[0]
+    exported_path = Path(result.metadata['exported_assets'][asset.asset_id])
+    assert exported_path.is_file() and exported_path.suffix == '.png'
+    assert f'](assets/{exported_path.name})' in result.markdown
+    assert 'asset:' not in result.markdown
+    result.validate_contract()
+    # Cache directory retains pure asset: references and zero bitmap sidecars.
+    assert not list(cache_dir.rglob('*.png'))
+    cached_md = next(cache_dir.rglob('*.md')).read_text(encoding='utf-8')
+    assert f'(asset:{asset.asset_id})' in cached_md
+    # clean_markdown and to_markdown(..., clean=True) drop provenance comments only.
+    cleaned = to_markdown(source, options=ExtractOptions(pdf_backend='pdfium', ocr='off'),
+                          export_assets_dir=assets_dir, asset_link_base=md_path.parent, clean=True)
+    assert '<!-- page: 1 -->' not in cleaned
+    assert '<!-- blank page' not in cleaned
+    assert f'](assets/{exported_path.name})' in cleaned
+    assert clean_markdown('<!-- page: 1 -->\n\nKeep <!-- custom -->\n') == 'Keep <!-- custom -->\n'
+
+    # Spaces and parentheses in export path are percent-encoded for valid Markdown links.
+    spaced_dir = tmp_path / 'my assets (1)'
+    spaced = extract(
+        source,
+        options=ExtractOptions(pdf_backend='pdfium', ocr='off'),
+        export_assets_dir=spaced_dir,
+        asset_link_base=md_path.parent,
+    )
+    assert f'](my%20assets%20%281%29/{exported_path.name})' in spaced.markdown
+    spaced.validate_contract()

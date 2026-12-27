@@ -284,20 +284,25 @@ ffmpeg (video audio extraction). Their presence does not configure a provider.
 
 - Default engine: **pypdfium2**; forms: **pypdf**.
 - `ExtractOptions.pdf_backend`: `auto` | `pdfium` | `pymupdf`.
-- `auto`: pdfium when it is the only stack; if both extras are installed, keep
-  PyMuPDF until callers set `pdfium` (transition). End state: pdfium-only
-  default installs, PyMuPDF optional or gone.
+- `auto`: prefers **pdfium** when installed; falls back to PyMuPDF only when
+  pdfium is absent. Callers with both stacks installed must pass
+  `pdf_backend="pymupdf"` explicitly to opt into PyMuPDF.
 - GFM pipe syntax is presentation; cell boundaries, relationships, empties,
   repetition and spans are the acceptance bar. Plain cell-word presence is insufficient.
 - PDFium recovers complete ruled tables (including `rowspan`/`colspan`) via
-  `pdfium_tables.py` with zero extra dependencies and ignores clearly decorative
-  page rules, backgrounds, and border frames. Ambiguous grids, unverified
-  vectors/nested content, and recognized mathematical notation retain unresolved
-  holds; this guard does not certify arbitrary text-only layout or formulas.
+  `pdfium_tables.py`, plus open-grid numeric tables, bounded display equations,
+  and supported matrices over the shared `pdf_geometry.py` (`pypdfium2` +
+  `pypdf`) adapter without importing PyMuPDF. Clearly decorative page rules,
+  backgrounds, and border frames are skipped. Ambiguous grids, unverified
+  vectors/nested content, unmapped glyphs, and recognized mathematical notation
+  retain unresolved holds; this guard does not certify arbitrary text-only
+  layout or formulas.
+- `render_page_png()` provides a public PDFium page-rendering API so downstream
+  apps do not import private `_render_png` helpers.
 - Optional AI repair works on both PDFium and PyMuPDF paths without importing
-  the other backend.
-- The education application explicitly opts into `[all,pdf-pymupdf]`; public
-  `[all]` remains permissive-only.
+  the other backend (PDFium uses `render_region_pdfium()` for region crops).
+- Public `[all]` remains permissive-only; `[pdf-pymupdf]` stays an optional
+  compatibility extra.
 - Retire or shrink custom native-math/geometry rules when the default engine
   makes them redundant; do not add new rule *classes* without a downstream
   gold gap that a library cannot cover more simply.

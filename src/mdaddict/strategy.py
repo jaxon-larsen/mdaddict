@@ -31,7 +31,7 @@ class ExtractOptions:
     dpi: int = 150
     timeout: int = 90
     max_tokens: int = 8192
-    # Transition: auto prefers PyMuPDF if installed; otherwise PDFium.
+    # auto prefers permissive PDFium if installed; otherwise PyMuPDF.
     pdf_backend: str = "auto"
     max_archive_members: int = 200
     max_archive_depth: int = 3
@@ -240,6 +240,20 @@ def normalize(text: str) -> str:
     """Only normalize transport newlines/BOM; preserve math, cells and code."""
     text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     return text if not text or text.endswith("\n") else text + "\n"
+
+
+_PROVENANCE_COMMENT = re.compile(
+    r"^[ \t]*<!-- (?:(?:page|slide|sheet|frame): \d+|fig: [^\n]*|bbox: [0-9., -]+|"
+    r"blank page or unresolved vector-only content|native truncated for prompt budget) -->[ \t]*$",
+    re.MULTILINE,
+)
+
+
+def clean_markdown(markdown: str) -> str:
+    """Return reader-facing Markdown with mdaddict provenance comments removed."""
+    cleaned = _PROVENANCE_COMMENT.sub("", normalize(markdown))
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned + "\n" if cleaned else ""
 
 
 def comment(value: str) -> str:

@@ -122,49 +122,54 @@ def unwrap_baseline_superscripts(markdown, labels):
     return markdown
 
 
+GLYPH_TO_LATEX = {
+    "summationdisplay": r"\sum ",
+    "summationtext": r"\sum ",
+    "productdisplay": r"\prod ",
+    "producttext": r"\prod ",
+    "coproductdisplay": r"\coprod ",
+    "coproducttext": r"\coprod ",
+    "integraldisplay": r"\int ",
+    "integraltext": r"\int ",
+    "uniondisplay": r"\bigcup ",
+    "uniontext": r"\bigcup ",
+    "intersectiondisplay": r"\bigcap ",
+    "intersectiontext": r"\bigcap ",
+    "parenleftBigg": "(",
+    "parenrightBigg": ")",
+    "parenleftbigg": "(",
+    "parenrightbigg": ")",
+    "parenleftBig": "(",
+    "parenrightBig": ")",
+    "parenleftbig": "(",
+    "parenrightbig": ")",
+    "bracketleftBigg": "[",
+    "bracketrightBigg": "]",
+    "bracketleftbigg": "[",
+    "bracketrightbigg": "]",
+    "bracketleftBig": "[",
+    "bracketrightBig": "]",
+    "bracketleftbig": "[",
+    "bracketrightbig": "]",
+    "braceleftBigg": "{",
+    "bracerightBigg": "}",
+    "braceleftbigg": "{",
+    "bracerightbigg": "}",
+    "braceleftBig": "{",
+    "bracerightBig": "}",
+    "braceleftbig": "{",
+    "bracerightbig": "}",
+}
+
+
 def _font_glyph_maps(page):
+    if hasattr(page, "font_glyph_maps"):
+        return page.font_glyph_maps()
     doc = getattr(page, "parent", None)
     get_fonts = getattr(page, "get_fonts", None)
     if not doc or not get_fonts:
         return {}
-    glyph_to_latex = {
-        "summationdisplay": r"\sum ",
-        "summationtext": r"\sum ",
-        "productdisplay": r"\prod ",
-        "producttext": r"\prod ",
-        "coproductdisplay": r"\coprod ",
-        "coproducttext": r"\coprod ",
-        "integraldisplay": r"\int ",
-        "integraltext": r"\int ",
-        "uniondisplay": r"\bigcup ",
-        "uniontext": r"\bigcup ",
-        "intersectiondisplay": r"\bigcap ",
-        "intersectiontext": r"\bigcap ",
-        "parenleftBigg": "(",
-        "parenrightBigg": ")",
-        "parenleftbigg": "(",
-        "parenrightbigg": ")",
-        "parenleftBig": "(",
-        "parenrightBig": ")",
-        "parenleftbig": "(",
-        "parenrightbig": ")",
-        "bracketleftBigg": "[",
-        "bracketrightBigg": "]",
-        "bracketleftbigg": "[",
-        "bracketrightbigg": "]",
-        "bracketleftBig": "[",
-        "bracketrightBig": "]",
-        "bracketleftbig": "[",
-        "bracketrightbig": "]",
-        "braceleftBigg": "{",
-        "bracerightBigg": "}",
-        "braceleftbigg": "{",
-        "bracerightbigg": "}",
-        "braceleftBig": "{",
-        "bracerightBig": "}",
-        "braceleftbig": "{",
-        "bracerightbig": "}",
-    }
+    glyph_to_latex = GLYPH_TO_LATEX
     font_maps = {}
     try:
         fonts = get_fonts()
@@ -205,7 +210,7 @@ def _font_glyph_maps(page):
 
 
 def _lines(page, raw=None):
-    font_maps = _font_glyph_maps(page) if hasattr(page, "parent") else {}
+    font_maps = _font_glyph_maps(page) if (hasattr(page, "parent") or hasattr(page, "font_glyph_maps")) else {}
     trace = {}
     if hasattr(page, "get_texttrace"):
         for span in page.get_texttrace():
@@ -227,7 +232,7 @@ def _lines(page, raw=None):
                     code = ord(char_c) if len(char_c) == 1 else 0
                     if font_map and code in font_map:
                         char_c = font_map[code]
-                    display = trace.get((font, round(c["origin"][0], 3), round(c["origin"][1], 3)), c["c"])
+                    display = "\ufffd" if c.get("map_error") else trace.get((font, round(c["origin"][0], 3), round(c["origin"][1], 3)), c["c"])
                     chars.append({**c, "c": char_c, "native": c["c"], "display": display,
                                   "proven": char_c != c["c"] or display != "\ufffd",
                                   "size": span["size"], "font": font})
@@ -281,13 +286,19 @@ def _fraction_segments(drawings, raw, page_rect=None):
                 and info["bpc"] == 1 and not info.get("has-mask")
                 and abs(b) < .01 and abs(c) < .01 and abs(a) >= 2
                 and 0 < abs(d) <= 1 and 0 < y1 - y0 <= 1):
-            import pymupdf
-            # The decoded stencil is an alpha plane. Empty masks do not
-            # establish a bar, even when their bounding boxes are identical.
-            try:
-                painted = pymupdf.Pixmap(info["image"]).samples == b"\xff"
-            except (ValueError, RuntimeError):
-                painted = False
+            if "painted" in info:
+                painted = bool(info["painted"])
+            else:
+                import io
+                from PIL import Image
+                # The decoded stencil is an alpha plane. Empty masks do not
+                # establish a bar, even when their bounding boxes are identical.
+                try:
+                    with Image.open(io.BytesIO(info["image"])) as im:
+                        raw_bytes = im.tobytes()
+                        painted = (raw_bytes == b"\x80") if im.mode == "1" else (raw_bytes == b"\xff")
+                except (OSError, ValueError, RuntimeError):
+                    painted = False
             if painted:
                 result.append((x0, (y0 + y1) / 2, x1))
 
@@ -587,7 +598,7 @@ def _table_boxes(get_found_tables):
     return [tuple(t.bbox) for t in found_tables.tables]
 
 
-def _ruled_tables(lines, drawings, markdown):
+def _ruled_tables(lines, drawings, markdown, *, collected=None):
     """Recover simple numeric tables with a header rule and partial separators.
 
     PyMuPDF's closed-cell detector deliberately misses these open grids. Numeric
@@ -635,6 +646,59 @@ def _ruled_tables(lines, drawings, markdown):
             pending.append(("table", box, "open-grid table has ambiguous header or empty-cell alignment",
                             {"rows": len(values), "columns": columns}))
             continue
+        if collected is not None:
+            # Assign header glyphs by actual body-column centers and vertical rules so
+            # tight headers like "A B" or spaced operators like "A+ (BC)" keep exact columns.
+            header_chars = [
+                c for l in sorted(rows[0], key=lambda l: l["bbox"][0])
+                for c in l.get("chars", []) if c["c"].strip()
+            ]
+            body_centers = [[] for _ in range(columns)]
+            for row in rows[1:]:
+                row_chars = sorted(
+                    (c for l in row for c in l.get("chars", []) if c["c"].strip()),
+                    key=lambda c: c["bbox"][0],
+                )
+                groups: list[list[dict]] = []
+                for c in row_chars:
+                    if not groups or c["bbox"][0] - groups[-1][-1]["bbox"][2] > max(1.5, c["size"] * 0.25):
+                        groups.append([c])
+                    else:
+                        groups[-1].append(c)
+                if len(groups) == columns:
+                    for col_i, grp in enumerate(groups):
+                        body_centers[col_i].append((grp[0]["bbox"][0] + grp[-1]["bbox"][2]) / 2.0)
+            if header_chars:
+                # Prefer direct header token clusters when their count matches columns.
+                h_groups: list[list[dict]] = []
+                for c in sorted(header_chars, key=lambda c: c["bbox"][0]):
+                    if not h_groups or c["bbox"][0] - h_groups[-1][-1]["bbox"][2] > max(1.8, c["size"] * 0.25):
+                        h_groups.append([c])
+                    else:
+                        h_groups[-1].append(c)
+                if len(h_groups) == columns:
+                    values[0] = ["".join(c["c"] for c in g) for g in h_groups]
+                elif all(body_centers):
+                    centers = [sum(col) / len(col) for col in body_centers]
+                    div_xs = sorted({v[0] for v in dividers})
+                    bounds = []
+                    for ci in range(columns - 1):
+                        mid = (centers[ci] + centers[ci + 1]) / 2.0
+                        in_gap = [dx for dx in div_xs if centers[ci] < dx < centers[ci + 1]]
+                        bounds.append(in_gap[0] if len(in_gap) == 1 else mid)
+                    buckets = [[] for _ in range(columns)]
+                    for c in sorted(header_chars, key=lambda c: c["bbox"][0]):
+                        cx = (c["bbox"][0] + c["bbox"][2]) / 2.0
+                        col_i = sum(1 for b in bounds if cx >= b)
+                        buckets[col_i].append(c["c"])
+                    if all(buckets):
+                        values[0] = ["".join(b) for b in buckets]
+        grid = ["| " + " | ".join(row) + " |" for row in values]
+        grid.insert(1, "| " + " | ".join(["---"] * columns) + " |")
+        rendered = "\n".join(grid)
+        if collected is not None:
+            collected.append({"bbox": box, "chars": [c for l in selected for c in l["chars"]], "text": rendered})
+            continue
         source = "\n".join(l["text"] for l in lines if l in selected)
         span = _unique_span(markdown, source)
         if span is None:
@@ -648,15 +712,13 @@ def _ruled_tables(lines, drawings, markdown):
             pending.append(("table", box, "open-grid table source mapping unavailable",
                             {"rows": len(values), "columns": columns}))
             continue
-        grid = ["| " + " | ".join(row) + " |" for row in values]
-        grid.insert(1, "| " + " | ".join(["---"] * columns) + " |")
-        patches.append((*span, "\n".join(grid)))
+        patches.append((*span, rendered))
     for start, end, value in sorted(patches, reverse=True):
         markdown = markdown[:start] + value + markdown[end:]
     return markdown, boxes, pending, len(patches)
 
 
-def _matrices(lines, markdown):
+def _matrices(lines, markdown, *, collected=None):
     """Recognize extensible brackets around aligned numeric rows and vectors."""
     patches, pending = [], []
 
@@ -676,6 +738,33 @@ def _matrices(lines, markdown):
         values = [l["text"].split() for l in rows]
         if len(rows) < 2 or len(set(map(len, values))) != 1:
             pending.append(("math", box, "matrix row shape ambiguous", {}))
+            continue
+        if collected is not None:
+            from mdaddict.native_math import render_row, AmbiguousMath
+            lhs_text = ""
+            lhs_chars = []
+            left_sides = [l for l in lines if l["bbox"][2] <= box[0] + 1 and
+                          box[1] <= l["bbox"][1] <= box[3] and "=" in l["text"] and l.get("chars")]
+            if len(left_sides) == 1:
+                lhs = left_sides[0]
+                native = [c for c in lhs["chars"] if c["c"].strip()]
+                size = max(c["size"] for c in native)
+                baseline = next(c["origin"][1] for c in native if c["size"] == size)
+                try:
+                    lhs_text = render_row(native, baseline, size)
+                    lhs_chars = list(lhs["chars"])
+                except AmbiguousMath:
+                    lhs_text = ""
+            value = "$" + lhs_text + r"\begin{pmatrix}" + r" \\ ".join(" & ".join(row) for row in values) + r"\end{pmatrix}$"
+            if right["text"].endswith("."):
+                value += "."
+            owned_m = [c for l in selected for c in l["chars"]] + lhs_chars
+            ext_chars = [
+                c for l in lines for c in l.get("chars", [])
+                if "\uf8eb" <= c["c"] <= "\uf8fa" and box[0] - 2 <= c["bbox"][0] and c["bbox"][2] <= box[2] + 2
+                and box[1] - 2 <= c["bbox"][1] and c["bbox"][3] <= box[3] + 2
+            ]
+            collected.append({"bbox": box, "chars": owned_m + ext_chars, "text": value})
             continue
         source = "\n".join(l["text"] for l in lines if l in selected)
         span = _unique_span(markdown, source)
@@ -734,8 +823,10 @@ def _matrices(lines, markdown):
         right = min(rights, key=lambda l: l["bbox"][0])
         right_c = next(c for c in right["chars"] if ("CMEX" in c.get("font", "").upper() or c.get("c") in {"\x07", "\x09", "\x13", "\x15"})
                        and c.get("c") in {")", "]", "\x07", "\x09", "\x13", "\x15"})
+        delim_h = max(left_c["bbox"][3] - left_c["bbox"][1], right_c["bbox"][3] - right_c["bbox"][1])
+        bottom_pad = 8 if delim_h >= 18 else 25
         box = (left_c["bbox"][0] - 1, min(left_c["bbox"][1], right_c["bbox"][1]) - 2,
-               right_c["bbox"][2] + 1, max(left_c["bbox"][3], right_c["bbox"][3]) + 25)
+               right_c["bbox"][2] + 1, max(left_c["bbox"][3], right_c["bbox"][3]) + bottom_pad)
         selected = [l for l in lines if _inside(l["bbox"], box)]
         inner_chars = []
         for l in selected:
@@ -766,7 +857,16 @@ def _matrices(lines, markdown):
                 matrix_val = r"\begin{pmatrix}" + r" \\ ".join(" & ".join(r) for r in values) + r"\end{pmatrix}"
                 box_center_y = (box[1] + box[3]) / 2
                 lhs_cands = [l for l in lines if l["bbox"][2] <= box[0] + 5 and abs(l["bbox"][1] - box[1]) < 30 and l["bbox"][0] < box[0]]
-                lhs = min(lhs_cands, key=lambda l: (abs((l["bbox"][1] + l["bbox"][3]) / 2 - box_center_y), box[0] - l["bbox"][2])) if lhs_cands else None
+                # Prefer an immediately adjacent assignment LHS containing = or ≡ over a neighboring matrix row.
+                lhs = min(
+                    lhs_cands,
+                    key=lambda l: (
+                        not ("=" in l["text"] or "≡" in l["text"]),
+                        box[0] - l["bbox"][2] > 20,
+                        abs((l["bbox"][1] + l["bbox"][3]) / 2 - box_center_y),
+                        box[0] - l["bbox"][2],
+                    ),
+                ) if lhs_cands else None
                 detected_cm.append({"box": box, "matrix_val": matrix_val, "lhs": lhs, "selected": selected})
 
     for start, end, value in sorted(patches, reverse=True):
@@ -788,7 +888,11 @@ def _matrices(lines, markdown):
                 owned = [c for l in m["selected"] + [m["lhs"]] for c in l["chars"]]
                 expressions.append({"bbox": m["box"], "axis": m["lhs"]["chars"][0]["origin"][1],
                                     "chars": owned, "text": "$" + lhs_text + " " + m["matrix_val"] + "$"})
-            markdown, applied = apply_owned_expressions(markdown, expressions, lines)
+            if collected is not None:
+                collected.extend(expressions)
+                applied = expressions
+            else:
+                markdown, applied = apply_owned_expressions(markdown, expressions, lines)
         else:
             applied = []
         cm_count = len(applied)

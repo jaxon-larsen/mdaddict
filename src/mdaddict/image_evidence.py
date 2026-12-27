@@ -1,13 +1,99 @@
 """Job-local image inventory and OCR reuse; image bytes are never persisted here."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import asdict, dataclass
 import hashlib
 import io
 import math
+import os
+from pathlib import Path
 import re
+import tempfile
+from urllib.parse import quote
 
-from mdaddict.strategy import AssetRecord, SourceLocator
+from mdaddict.strategy import AssetRecord, SourceLocator, filesystem_path
+
+
+def _asset_suffix(data: bytes) -> str:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    if data.startswith((b"II*\x00", b"MM\x00*")):
+        return ".tiff"
+    if data.startswith(b"BM"):
+        return ".bmp"
+    head = data[:128].lstrip()
+    if head.lower().startswith(b"<svg"):
+        return ".svg"
+    if head.startswith((b"<?xml", b"<")):
+        return ".xml"
+    return ".bin"
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    target = filesystem_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".mdaddict-asset-", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(name, target)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def rewrite_asset_links(result, exported: dict[str, str], *, relative_to: Path | None = None) -> None:
+    """Rewrite asset:<id> links to exported file paths and rebase block spans."""
+    if not exported:
+        return
+    base = Path(relative_to).resolve() if relative_to is not None else Path.cwd().resolve()
+    replacements: dict[str, str] = {}
+    for asset_id, raw_path in exported.items():
+        path = Path(raw_path).resolve()
+        try:
+            link = Path(os.path.relpath(path, base)).as_posix()
+        except ValueError:
+            link = path.as_posix()
+        replacements[asset_id] = quote(link, safe="/:._-")
+    pattern = re.compile(r"\]\(asset:(ast_[0-9a-f]{24})\)")
+    edits: list[tuple[int, int, str]] = []
+    for match in pattern.finditer(result.markdown):
+        link = replacements.get(match.group(1))
+        if link is not None:
+            edits.append((match.start(1) - len("asset:"), match.end(1), link))
+    result.metadata["exported_assets"] = dict(exported)
+    if not edits:
+        return
+    pieces: list[str] = []
+    cursor = 0
+    ends: list[int] = []
+    cumulative: list[int] = []
+    total = 0
+    for start, end, new in edits:
+        pieces.append(result.markdown[cursor:start])
+        pieces.append(new)
+        cursor = end
+        total += len(new) - (end - start)
+        ends.append(end)
+        cumulative.append(total)
+    pieces.append(result.markdown[cursor:])
+    result.markdown = "".join(pieces)
+
+    def shift(offset: int) -> int:
+        idx = bisect_right(ends, offset)
+        return offset + (cumulative[idx - 1] if idx else 0)
+
+    for block in result.blocks:
+        block.start = shift(block.start)
+        block.end = shift(block.end)
+    result.validate_contract()
 
 
 @dataclass
@@ -19,15 +105,21 @@ class ImagePassage:
 
 
 class ImageEvidence:
-    def __init__(self):
+    def __init__(self, export_dir: Path | None = None):
         self.records: dict[str, dict] = {}
         self.assets: list[AssetRecord] = []
         self.ocr_text: dict[str, str] = {}
         self.ocr_runs = 0
         self.ocr_reuses = 0
+        self.export_dir = Path(export_dir).resolve() if export_dir is not None else None
+        self.exported: dict[str, str] = {}
 
     def register(self, data: bytes, source: SourceLocator, block_id: str, description: str, crop=(0., 0., 1., 1.)) -> AssetRecord:
         asset = AssetRecord.create(source, crop, hashlib.sha256(data).hexdigest(), description, [block_id])
+        if self.export_dir is not None and asset.asset_id not in self.exported:
+            dest = self.export_dir / f"{asset.asset_id}{_asset_suffix(data)}"
+            _atomic_write_bytes(dest, data)
+            self.exported[asset.asset_id] = str(dest)
         for idx, existing in enumerate(self.assets):
             if existing.asset_id == asset.asset_id:
                 if block_id not in existing.block_ids:

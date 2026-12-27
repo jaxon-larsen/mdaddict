@@ -130,15 +130,17 @@ class VisionExtractor(OfflineExtractor):
         import pypdfium2
         from pypdfium2 import raw as pdfium
         from mdaddict.extract_offline import pdf_math_present
-        from mdaddict.pdf_forms import load_forms, form_markdown
-        from mdaddict.pdf_pdfium import _page_text, _render_png
+        from mdaddict.pdf_forms import form_markdown
+        from mdaddict.pdf_geometry import PdfiumPageAdapter, page_bbox_user, render_region_pdfium
+        from mdaddict.pdf_pdfium import _load_forms_and_pages, _page_text, _recover_pdfium_math, _render_png
         from mdaddict.pdfium_tables import analyze_pdfium_page
 
-        forms = load_forms(self, path)
+        forms, pypdf_pages = _load_forms_and_pages(self, path)
         self.fidelity_records = []
         self.office_ai_units = set()
         page_drafts: list[str] = []
         page_regions: list[list[Region]] = []
+        page_resolved: list[int] = []
         try:
             doc = pypdfium2.PdfDocument(str(path))
         except pypdfium2.PdfiumError as error:
@@ -151,14 +153,17 @@ class VisionExtractor(OfflineExtractor):
             for idx in range(len(doc)):
                 page = doc[idx]
                 try:
-                    width, height = page.get_size()
+                    bx0, by0, bx1, by1 = page_bbox_user(page)
                     raw = _page_text(page)
                     geom = analyze_pdfium_page(page, pdfium, pypdfium2.PdfiumError)
                     reasons: list[str] = []
+                    page_level_reasons: list[str] = []
                     if geom.inspection_failed:
                         reasons.append("page-object inspection failed")
+                        page_level_reasons.append("page-object inspection failed")
                     elif geom.ambiguous_table:
                         reasons.append("ruled-table geometry or ownership ambiguous")
+                        page_level_reasons.append("ruled-table geometry or ownership ambiguous")
                     elif geom.unresolved_structure:
                         reasons.append("non-decorative vector or nested content")
                     if geom.tables and geom.markdown is not None:
@@ -167,6 +172,26 @@ class VisionExtractor(OfflineExtractor):
                         draft = geom.markdown
                     else:
                         draft = raw.replace("\r\n", "\n").replace("\r", "\n").replace("\x0c", "\n").strip()
+
+                    regions: list[Region] = []
+                    resolved_count = 0
+                    if not geom.inspection_failed and raw.strip():
+                        pypdf_page = pypdf_pages[idx] if idx < len(pypdf_pages) else None
+                        try:
+                            ad_page = PdfiumPageAdapter(page, pdfium, pdfium_doc=doc, pypdf_page=pypdf_page, page_number=idx)
+                            analysis, _recovered, has_unmapped = _recover_pdfium_math(ad_page, draft, geom, pdf_math_present, raw)
+                            draft = analysis.markdown
+                            regions = list(analysis.regions)
+                            resolved_count = analysis.resolved
+                            if has_unmapped:
+                                reasons.append("unmapped glyphs")
+                                page_level_reasons.append("unmapped glyphs")
+                            if ad_page._has_opaque_objects:
+                                page_level_reasons.append("nested or opaque page objects")
+                        except (pypdfium2.PdfiumError, ValueError, RuntimeError):
+                            reasons.append("geometry/math inspection failed")
+                            page_level_reasons.append("geometry/math inspection failed")
+
                     if not draft and geom.images:
                         reasons.append("embedded image content")
                     elif not draft:
@@ -179,18 +204,26 @@ class VisionExtractor(OfflineExtractor):
                         reasons.append("mathematical notation requires verification")
                     if self.options.ocr == "force":
                         reasons.append("forced OCR/vision inspection")
+                        page_level_reasons.append("forced OCR/vision inspection")
+                    if self.options.ai_mode == "all":
+                        page_level_reasons.append("explicit all-page review")
 
-                    rect = (0.0, 0.0, float(width), float(height))
-                    regions: list[Region] = []
-                    if reasons or self.options.ai_mode == "all":
-                        reason = "; ".join(reasons) if reasons else "explicit all-page review"
-                        regions.append(Region(f"p{idx+1}-page", "page", rect, 0, len(draft), draft, bool(reasons), reason, {}))
+                    rect = (0.0, 0.0, bx1 - bx0, by1 - by0)
+                    has_full_page = any(r.kind == "page" and r.start == 0 and r.end == len(draft) for r in regions)
+                    if (not regions and (reasons or self.options.ai_mode == "all")) or (page_level_reasons and not has_full_page):
+                        combined = list(dict.fromkeys(reasons + page_level_reasons + [r.reason for r in regions if r.reason]))
+                        reason = "; ".join(combined) if combined else "explicit all-page review"
+                        regions = [Region(f"p{idx+1}-page", "page", rect, 0, len(draft), draft, bool(reasons), reason, {})]
                     page_drafts.append(draft)
                     page_regions.append(regions)
+                    page_resolved.append(resolved_count)
                 finally:
                     page.close()
 
-            ranked = sorted((i for i, regs in enumerate(page_regions) if regs), key=lambda i: i)
+            ranked = sorted(
+                (i for i, regs in enumerate(page_regions) if regs),
+                key=lambda i: (-sum(2 if r.kind in {"math", "circuit"} else 1 for r in page_regions[i]), i),
+            )
             selected = ranked[:self.options.max_ai_pages]
             selected_set = set(selected)
             deferred = [i for i in ranked if i not in selected_set]
@@ -205,24 +238,44 @@ class VisionExtractor(OfflineExtractor):
                         self._region_issue(idx, region, "ai_page_budget_deferred", "AI page budget exhausted")
                     continue
                 page = doc[idx]
+                batches = []
+                ordinary = []
                 try:
-                    image_bytes = _render_png(page, max(200, self.options.dpi))
+                    for region in regions:
+                        if region.kind == "page" and region.start == 0 and region.end == len(page_drafts[idx]):
+                            image_bytes = _render_png(page, max(200, self.options.dpi))
+                            if len(image_bytes) > 3_500_000:
+                                self._region_issue(idx, region, "vision_region_unresolved", "Rendered PDFium page exceeds image budget")
+                            else:
+                                ordinary.append((region, image_bytes))
+                            continue
+                        try:
+                            images = render_region_pdfium(page, region.bbox, max(200, self.options.dpi))
+                            if len(images) > 1:
+                                batches.append(([region], images))
+                            else:
+                                ordinary.append((region, images[0]))
+                        except ValueError as error:
+                            self._region_issue(idx, region, "vision_region_unresolved", str(error))
                 finally:
                     page.close()
-                if len(image_bytes) > 3_500_000:
-                    for region in regions:
-                        self._region_issue(idx, region, "vision_region_unresolved", "Rendered PDFium page exceeds image budget")
-                    continue
-                patches, reason = repair_regions(self.runner, regions, [image_bytes])
-                if reason:
-                    for region in regions:
-                        self._region_issue(idx, region, "vision_region_unresolved", reason)
-                else:
-                    page_drafts[idx] = apply_patches(page_drafts[idx], patches)
-                    methods[idx] = "ai"
-                    for region in regions:
-                        self._region_issue(idx, region, "ai_transcription_review",
-                                           "AI region transcription requires source review", severity="review")
+                for start in range(0, len(ordinary), 8):
+                    batch = ordinary[start:start + 8]
+                    batches.append(([r for r, _ in batch], [data for _, data in batch]))
+                page_patches = []
+                for b_regions, b_images in batches:
+                    patches, reason = repair_regions(self.runner, b_regions, b_images)
+                    if reason:
+                        for region in b_regions:
+                            self._region_issue(idx, region, "vision_region_unresolved", reason)
+                    else:
+                        page_patches.extend(patches)
+                        for region in b_regions:
+                            self._region_issue(idx, region, "ai_transcription_review",
+                                               "AI region transcription requires source review", severity="review")
+                if page_patches:
+                    page_drafts[idx] = apply_patches(page_drafts[idx], page_patches)
+                    methods[idx] = "ai" if any(r.kind == "page" for r, _ in page_patches) else "mixed"
 
             chunks = []
             offset = 0
@@ -235,7 +288,7 @@ class VisionExtractor(OfflineExtractor):
                 offset += len(chunk) + 2
                 chunks.append(chunk)
                 self.fidelity_records.append({
-                    "page": idx + 1, "resolved_locally": not page_regions[idx],
+                    "page": idx + 1, "resolved_locally": page_resolved[idx],
                     "regions": [{"id": r.id, "kind": r.kind, "bbox": list(r.bbox), "reason": r.reason}
                                 for r in page_regions[idx]],
                 })

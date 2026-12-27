@@ -6,10 +6,11 @@ locations, extraction issues, and explicitly enabled developer-supplied AI.
 This is an unreleased working package licensed under the [MIT License](LICENSE).
 PyPI publication and optional dependency-license review remain pending.
 
-The direction is broad MarkItDown-like input coverage plus stronger instructional
-fidelity for AI/wiki ingestion. Main input families have routes, but full parity,
-app exposure, provider configuration and acceptance coverage remain incomplete.
-See the [coverage gaps and acceptance bar](docs/target-plan.md#input-coverage-and-parity).
+The direction is broad input coverage plus strong fidelity, provenance, and
+honest uncertainty reporting for downstream AI and documentation ingestion.
+Main input families have routes, though acceptance coverage remains incomplete
+for some optional formats. See the
+[coverage gaps and acceptance bar](docs/target-plan.md#input-coverage-and-parity).
 
 ## Install from source
 
@@ -64,13 +65,19 @@ markers instead of performing OCR. Nothing downloads tools or models.
 
 `[all]` includes the permissive PDF stack and excludes `[pdf-pymupdf]` and `[heif]`. Install
 `mdaddict[all,pdf-pymupdf]` only when explicitly opting into that optional stack.
-During the transition, `pdf_backend="auto"` prefers PyMuPDF if it is installed;
-otherwise it selects PDFium. Set `pdf_backend="pdfium"` to guarantee that path
-in an environment containing both stacks.
+`pdf_backend="auto"` prefers PDFium when installed and falls back to PyMuPDF
+only when PDFium is absent. Pass `pdf_backend="pymupdf"` (or
+`--pdf-backend pymupdf`) to opt into the optional PyMuPDF stack when both are
+installed.
 
 `mdaddict FILE` prints Markdown. `--out DIR` enables persistent output/cache,
-`--output FILE` exports a Markdown copy, and `--json` prints the structured
-result. Without an output directory there are no persistent conversion files.
+`--output FILE` exports a Markdown copy, `--export-assets DIR` writes extracted
+visual occurrences and rewrites `asset:` links (without placing bitmaps inside
+`.cache/`), `--clean` strips `mdaddict` provenance comments (incompatible with
+`--json` so block offsets remain accurate), and `--json` prints the structured
+result. Pass multiple files or a directory with `--output-dir DIR` for batch
+conversion, optionally adding `--quiet` and `--summary`. Without an output
+directory there are no persistent conversion files.
 Temporary processing files may still be used by format adapters.
 
 The Python API ignores provider-selection environment variables. Pass an
@@ -78,8 +85,12 @@ The Python API ignores provider-selection environment variables. Pass an
 is untrusted data, and extraction success does not certify fidelity.
 
 `to_markdown()` and `extract()` both accept `options`, `ai_provider`, `out_dir`,
-and `force` keyword arguments. `out_dir` enables the validated Markdown/JSON
-cache; `force=True` bypasses its reads. Existing cache implementations are
+`force`, `export_assets_dir`, and `asset_link_base` keyword arguments;
+`to_markdown(..., clean=True)` and `clean_markdown()` strip `mdaddict`
+provenance comments without removing user HTML comments. `out_dir` enables the
+validated Markdown/JSON cache; `force=True` bypasses its reads (and passing
+`export_assets_dir` bypasses cache reads so assets can be exported while
+keeping `.cache/` pure). Existing cache implementations are
 fingerprinted, so moving/updating the package invalidates old cache entries.
 Retained schema-1.0 extraction records still load through `load_extract()`.
 The result is serializable with `dataclasses.asdict()`. Its blocks reference
@@ -124,8 +135,7 @@ prerequisites were found; each row's `verification` field separately records
 acceptance status. It does not certify content fidelity or guarantee that a
 particular codec/provider can read an input.
 Pass `options=ExtractOptions(...)` to inspect the intended configuration. Forced
-OCR requires Tesseract for PDF and Office readers as well as standalone images;
-the education API passes its server OCR setting before upload admission.
+OCR requires Tesseract for PDF and Office readers as well as standalone images.
 `mdaddict URL --kind url --allow-network` and `--kind youtube` explicitly enable
 acquisition. No remote fetching occurs for ordinary file conversion.
 
@@ -241,7 +251,8 @@ Core routes include PDF, PPTX, DOCX, local HTML, text/Markdown, CSV/TSV, XLSX,
 XLSM, and supported raster images. Output uses GitHub-flavored Markdown,
 LaTeX math, fenced code, and HTML for tables where required. Diagnostics describe
 actual source locations and Unicode offsets, not guessed semantic confidence.
-Image export and new output dialects remain deferred. Default `[pdf]` uses
+New output dialects remain deferred; optional visual-occurrence export is
+available via `export_assets_dir` / `--export-assets`. Default `[pdf]` uses
 pypdfium2 and pypdf; optional `[pdf-pymupdf]` keeps PyMuPDF for hard cases.
 Optional AI repair requires an explicit developer-supplied adapter and is not
 part of the default conversion path.
@@ -253,23 +264,26 @@ absent. Ordinary HTML retains safe `language-*` labels on fenced code. For
 OpenDocument spreadsheets (`.ods`), export to XLSX or CSV first.
 
 PDFium recovers complete ruled tables (GFM pipe tables and HTML
-`rowspan`/`colspan` when merged, via `pdfium_tables.py` with zero extra
-dependencies) and skips clearly decorative vectors (wide horizontal rules,
-large solid background fills, and outer page borders). Ambiguous/L-shaped
-tables, non-decorative vectors, nested PDF objects, recognized mathematical
-notation, and failed object inspection retain source-linked unresolved holds.
-Two-dimensional equation reconstruction remains outside PDFium. Text-only
-extraction does not prove row/column or formula relationships, and these checks
-are not a complete ambiguity detector. OCR rendering is capped at a 2,400-pixel
-longest side.
+`rowspan`/`colspan` when merged, via `pdfium_tables.py`), open-grid numeric
+tables, bounded display equations, and supported 2×2/extensible matrices via
+the shared `pdf_geometry.py` adapter (`pypdfium2` + `pypdf` font `/Differences`
+maps, zero PyMuPDF imports), and skips clearly decorative vectors (wide
+horizontal rules, large solid background fills, and outer page borders).
+`render_page_png(source, page_index, dpi=120)` exposes PDFium page rendering
+as a public API. Ambiguous/L-shaped tables, non-decorative vectors, nested PDF
+objects, unmapped glyphs, mathematical notation, and failed object inspection
+retain source-linked unresolved holds. Text-only extraction does not prove
+row/column or formula relationships, and these checks are not a complete
+ambiguity detector. OCR rendering is capped at a 2,400-pixel longest side.
 
 The optional PyMuPDF path preserves proven ruled-table row/column spans as HTML
 `rowspan`/`colspan`; ordinary rectangular tables remain GFM pipe tables. It reuses
 the existing native cell API and requires a complete, nonoverlapping grid.
 Ambiguous geometry or table mapping retains the original Markdown with a scoped
 `pdf_table_structure_unresolved` hold. External merged headers and borderless
-table discovery remain outside this correction. Backend defaults are unchanged
-(`pdf_backend="auto"` still prefers PyMuPDF if installed). Implementation revision `mdaddict-10` prevents old
+table discovery remain outside this correction. `pdf_backend="auto"` prefers
+permissive PDFium when installed and falls back to PyMuPDF only when PDFium is
+absent; explicit `pdf_backend="pymupdf"` opts into PyMuPDF. Implementation revision `mdaddict-10` prevents old
 conversion caches from hiding the correction; retained source versions stay immutable.
 
 Optional AI repair works on both `[pdf]` (PDFium) and `[pdf-pymupdf]`
@@ -361,7 +375,6 @@ on every request. Text-first outputs preserve existing source spans and issues.
 Reads are bounded by `max_mb`; expanded containers are bounded separately.
 Temporary path-backed reader inputs are removed on normal completion/errors.
 Deadlines are checked between reads, but an arbitrary blocking stream read or
-stdin cannot be forcibly interrupted in-process. Callers requiring hard deadlines
-must isolate execution; the education worker owns child scratch directories so
-process termination also cleans temporary originals. No provider or acquisition
-is enabled by detection.
+stdin cannot be forcibly interrupted in-process. Callers requiring hard deadlines must isolate execution (for example, running
+conversion in a killable worker process that owns its scratch directory). No
+provider or acquisition is enabled by detection.

@@ -15,7 +15,7 @@ from pathlib import Path
 from mdaddict.ai import AIProvider
 from mdaddict.intake import InputSource
 
-from mdaddict.strategy import ENGINE_REVISION, ExtractOptions, ExtractResult, filesystem_path, load_extract, normalize, sha256_file, write_extract
+from mdaddict.strategy import ENGINE_REVISION, ExtractOptions, ExtractResult, clean_markdown, filesystem_path, load_extract, normalize, sha256_file, write_extract
 
 from mdaddict.capabilities import TEXT_TYPES, IMAGE_TYPES, LOCAL_TYPES, AUDIO_TYPES, VIDEO_TYPES, WORKBOOK_TYPES
 SUPPORTED = LOCAL_TYPES
@@ -24,7 +24,7 @@ SUPPORTED = LOCAL_TYPES
 @lru_cache(maxsize=1)
 def dependency_versions() -> dict:
     versions = {}
-    for name in ("pypdfium2", "pymupdf", "pymupdf4llm", "pypdf", "python-pptx", "pillow", "openpyxl", "boto3", "markdownify", "beautifulsoup4", "defusedxml", "charset-normalizer", "xlrd", "olefile", "pysubs2", "pillow-heif", "pillow-lunasvg", "pillow-jxl-plugin", "youtube-transcript-api"):
+    for name in ("pypdfium2", "pymupdf", "pymupdf4llm", "pypdf", "python-pptx", "pillow", "openpyxl", "markdownify", "beautifulsoup4", "defusedxml", "charset-normalizer", "xlrd", "olefile", "pysubs2", "pillow-heif", "pillow-lunasvg", "pillow-jxl-plugin", "youtube-transcript-api"):
         try:
             versions[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
@@ -90,11 +90,13 @@ def implementation_identity(extra="") -> str:
 
 
 def _run_extraction(path, strategy, *, options, engine_factory, provider_settings=None,
-                   implementation_extra="", out_dir=None, force=False) -> ExtractResult:
+                   implementation_extra="", out_dir=None, force=False,
+                   export_assets_dir=None, exported_assets: dict[str, str] | None = None) -> ExtractResult:
     """Shared cache/integrity boundary, also used by application compatibility adapters."""
     started = time.perf_counter()
     path = Path(path).resolve()
     out_dir = Path(out_dir) if out_dir is not None else None
+    export_dir = Path(export_assets_dir).resolve() if export_assets_dir is not None else None
     validate_input(path, options)
     require_format(path)
     source_sha = sha256_file(path)
@@ -116,7 +118,7 @@ def _run_extraction(path, strategy, *, options, engine_factory, provider_setting
         # Include the source revision of the engine so code-only Docker overlays cannot reuse stale extracts.
         identity["implementation"] = implementation_identity(implementation_extra)
         key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
-        if not force:
+        if not force and export_dir is None:
             dest = filesystem_path(out_dir.resolve() / ".cache" / "extract" / source_sha / f"{key}.md")
             try:
                 result = load_extract(dest, source_sha=source_sha, cache_key=key, identity=identity)
@@ -129,11 +131,17 @@ def _run_extraction(path, strategy, *, options, engine_factory, provider_setting
             except (OSError, ValueError, KeyError, TypeError):
                 pass  # Incomplete/corrupt cache is a miss, never trusted evidence.
     engine = engine_factory(strategy, options)
+    if export_dir is not None:
+        engine.export_assets_dir = export_dir
     if strategy != "offline" and out_dir and not force:
         engine.region_cache_dir = out_dir.resolve() / ".cache" / "vision"
     result = engine.extract(path)
     if sha256_file(path) != source_sha:
         raise RuntimeError("Input changed during conversion; output was not cached")
+    if exported_assets is not None:
+        evidence = getattr(engine, "image_evidence", None)
+        if evidence is not None and evidence.exported:
+            exported_assets.update(evidence.exported)
     result.sha256 = source_sha
     result.markdown = normalize(result.markdown)
     result.cache_key = key
@@ -144,7 +152,7 @@ def _run_extraction(path, strategy, *, options, engine_factory, provider_setting
     return result
 
 
-def finish_input(result, display, detection, out_dir):
+def finish_input(result, display, detection, out_dir, *, exported_assets=None, asset_link_base=None):
     previous = result.metadata.pop("input_detection", {})
     old_warnings = previous.get("warnings", [])
     result.warnings = [w for w in result.warnings if w not in old_warnings]
@@ -153,23 +161,29 @@ def finish_input(result, display, detection, out_dir):
     result.source_name = display
     if out_dir is not None:
         write_extract(result, Path(out_dir))
+    if exported_assets:
+        from mdaddict.image_evidence import rewrite_asset_links
+        rewrite_asset_links(result, exported_assets, relative_to=asset_link_base)
     return result
 
 
 def run_extraction(path, strategy, *, options, engine_factory, provider_settings=None,
                    implementation_extra="", out_dir=None, force=False, name=None,
-                   content_type=None):
+                   content_type=None, export_assets_dir=None, asset_link_base=None):
     from .intake import normalized_input
+    exported: dict[str, str] = {}
     with normalized_input(path, options=options, name=name, content_type=content_type) as (resolved, display, detection, effective):
         result = _run_extraction(resolved, strategy, options=effective, engine_factory=engine_factory,
             provider_settings=provider_settings, implementation_extra=implementation_extra,
-            out_dir=out_dir, force=force)
-        return finish_input(result, display, detection, out_dir)
+            out_dir=out_dir, force=force, export_assets_dir=export_assets_dir, exported_assets=exported)
+        return finish_input(result, display, detection, out_dir,
+                            exported_assets=exported, asset_link_base=asset_link_base)
 
 
 def _extract_resolved(path, *, options: ExtractOptions | None = None,
             ai_provider: AIProvider | None = None, out_dir: str | os.PathLike[str] | None = None,
-            force: bool = False) -> ExtractResult:
+            force: bool = False, export_assets_dir: str | os.PathLike[str] | None = None,
+            exported_assets: dict[str, str] | None = None) -> ExtractResult:
     """Extract a local file; only an explicit provider enables AI assistance."""
     options = options or ExtractOptions()
     suffix = Path(path).suffix.lower()
@@ -198,21 +212,31 @@ def _extract_resolved(path, *, options: ExtractOptions | None = None,
         factory = lambda _name, opts: VisionExtractor(opts, provider=ai_provider)
         strategy = "vision"
     return _run_extraction(path, strategy, options=options, engine_factory=factory,
-                          provider_settings=settings, out_dir=out_dir, force=force)
+                          provider_settings=settings, out_dir=out_dir, force=force,
+                          export_assets_dir=export_assets_dir, exported_assets=exported_assets)
 
 
 def extract(path: InputSource, *, options: ExtractOptions | None = None, ai_provider: AIProvider | None = None,
-            out_dir=None, force=False, name: str | None = None, content_type: str | None = None) -> ExtractResult:
+            out_dir=None, force=False, name: str | None = None, content_type: str | None = None,
+            export_assets_dir: str | os.PathLike[str] | None = None,
+            asset_link_base: str | os.PathLike[str] | None = None) -> ExtractResult:
     """Extract paths, bytes or binary streams; only explicit adapters enable AI."""
     from .intake import normalized_input
+    exported: dict[str, str] = {}
     with normalized_input(path, options=options or ExtractOptions(), name=name, content_type=content_type) as (resolved, display, detection, effective):
-        result = _extract_resolved(resolved, options=effective, ai_provider=ai_provider, out_dir=out_dir, force=force)
-        return finish_input(result, display, detection, out_dir)
+        result = _extract_resolved(resolved, options=effective, ai_provider=ai_provider, out_dir=out_dir,
+                                   force=force, export_assets_dir=export_assets_dir, exported_assets=exported)
+        return finish_input(result, display, detection, out_dir,
+                            exported_assets=exported, asset_link_base=asset_link_base)
 
 
 def to_markdown(path: InputSource, *, options: ExtractOptions | None = None,
                 ai_provider: AIProvider | None = None, out_dir: str | os.PathLike[str] | None = None,
-                force: bool = False, name: str | None = None, content_type: str | None = None) -> str:
+                force: bool = False, name: str | None = None, content_type: str | None = None,
+                clean: bool = False, export_assets_dir: str | os.PathLike[str] | None = None,
+                asset_link_base: str | os.PathLike[str] | None = None) -> str:
     """Convert a local file to Markdown with the same options as extract()."""
-    return extract(path, options=options, ai_provider=ai_provider,
-                   out_dir=out_dir, force=force, name=name, content_type=content_type).markdown
+    markdown = extract(path, options=options, ai_provider=ai_provider,
+                       out_dir=out_dir, force=force, name=name, content_type=content_type,
+                       export_assets_dir=export_assets_dir, asset_link_base=asset_link_base).markdown
+    return clean_markdown(markdown) if clean else markdown

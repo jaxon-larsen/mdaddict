@@ -94,11 +94,12 @@ def _appearance_text(stream, reader):
     return "".join(parts) if parts else None
 
 
-def inspect_forms(path: Path) -> dict:
-    from pypdf import PdfReader
+def inspect_forms(path: Path, *, reader=None) -> dict:
     # Permissive path: pypdf alone. Skip the heavy field walk when the catalog
     # has no AcroForm and no page widget annotations.
-    reader = PdfReader(path, strict=False)
+    if reader is None:
+        from pypdf import PdfReader
+        reader = PdfReader(path, strict=False)
     root = _resolve(reader.trailer.get("/Root", {}))
     has_acro = isinstance(root, dict) and root.get("/AcroForm") is not None
     if not has_acro:
@@ -227,9 +228,9 @@ def inspect_forms(path: Path) -> dict:
             "widgets": widgets, "issues": issues}
 
 
-def load_forms(engine, path):
+def load_forms(engine, path, *, reader=None):
     from mdaddict.strategy import ExtractionIssue, SourceLocator
-    data = inspect_forms(path)
+    data = inspect_forms(path, reader=reader)
     engine.pdf_forms = data
     for item in data["issues"]:
         page = item["page"]

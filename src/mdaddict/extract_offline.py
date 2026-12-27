@@ -348,14 +348,12 @@ class OfflineExtractor:
             if not has_pymupdf:
                 raise MissingDependencyError("pdf_backend=pymupdf requires pymupdf and pymupdf4llm; install mdaddict[pdf-pymupdf]")
             return "pymupdf"
-        # auto: permissive pdfium when that is the only stack; if both extras are
-        # installed (common during transition), keep PyMuPDF until callers opt in.
-        if has_pdfium and not has_pymupdf:
+        # auto prefers permissive pdfium when installed; fall back to PyMuPDF only
+        # when pdfium is absent or the caller opts into pdf_backend="pymupdf".
+        if has_pdfium:
             return "pdfium"
         if has_pymupdf:
             return "pymupdf"
-        if has_pdfium:
-            return "pdfium"
         raise MissingDependencyError("PDF support requires pypdfium2 (mdaddict[pdf]) or pymupdf (mdaddict[pdf-pymupdf])")
 
     def _pdf(self, path: Path) -> str:
@@ -538,7 +536,7 @@ class OfflineExtractor:
 
     def extract(self, path: Path) -> ExtractResult:
         from mdaddict.image_evidence import ImageEvidence
-        self.image_evidence = ImageEvidence()
+        self.image_evidence = ImageEvidence(export_dir=getattr(self, "export_assets_dir", None))
         self.warnings = []
         self.source_blocks = []
         self.issues = []
@@ -595,7 +593,7 @@ class OfflineExtractor:
         issues = list(self.issues)
         for asset in assets:
             issues.append(ExtractionIssue("asset_context_unresolved",
-                "Visual meaning requires comparison against the original before assessed practice",
+                "Visual meaning requires comparison against the original source",
                 asset.locator, asset.block_ids, "unresolved"))
         result = ExtractResult("", body, path.name, f"{self.name}:{backend}", self.pages,
             list(self.warnings), blocks=self.source_blocks, issues=issues, assets=assets)

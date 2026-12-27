@@ -12,6 +12,7 @@ import ctypes
 from dataclasses import dataclass
 import statistics
 
+from .pdf_geometry import page_bbox_user as _page_bbox
 from .pdf_tables import AmbiguousTable, render_grid_markdown
 
 _TOL = 1.5
@@ -83,7 +84,8 @@ def _overlaps_bbox(a: tuple[float, float, float, float], b: tuple[float, float, 
     return a[0] < b[2] + pad and a[2] > b[0] - pad and a[1] < b[3] + pad and a[3] > b[1] - pad
 
 
-def _extract_chars(page, page_height: float) -> list[tuple[str, tuple[float, float, float, float]]]:
+def _extract_chars(page, bbox: tuple[float, float, float, float]) -> list[tuple[str, tuple[float, float, float, float]]]:
+    bx0, _, _, by1 = bbox
     textpage = page.get_textpage()
     try:
         count = textpage.count_chars()
@@ -105,7 +107,7 @@ def _extract_chars(page, page_height: float) -> list[tuple[str, tuple[float, flo
                     continue
             except Exception:
                 continue
-            rect = (left, page_height - top, right, page_height - bottom)
+            rect = (left - bx0, by1 - top, right - bx0, by1 - bottom)
             chars.append((ch, rect))
         return chars
     finally:
@@ -168,7 +170,9 @@ def _reconstruct_lines(chars: list[tuple[str, tuple[float, float, float, float]]
             char_h = max(box[3] - box[1], prev_box[3] - prev_box[1], med_h)
             while sp_idx < len(sp_cxs) and sp_cxs[sp_idx] < prev_box[2] - 1.0:
                 sp_idx += 1
-            has_explicit_space = sp_idx < len(sp_cxs) and sp_cxs[sp_idx] <= box[0] + 1.0
+            has_explicit_space = (
+                gap >= 0.25 and sp_idx < len(sp_cxs) and sp_cxs[sp_idx] <= box[0] + 1.0
+            )
             if gap > char_h * 0.20 or has_explicit_space:
                 buf.append(" ")
             buf.append(ch)
@@ -186,7 +190,10 @@ def _reconstruct_lines(chars: list[tuple[str, tuple[float, float, float, float]]
     return lines
 
 
-def _extract_paths(page, pdfium_raw, page_width: float, page_height: float):
+def _extract_paths(page, pdfium_raw, page_bbox: tuple[float, float, float, float]):
+    bx0, by0, bx1, by1 = page_bbox
+    page_width = bx1 - bx0
+    page_height = by1 - by0
     images = False
     opaque_objects = False
     h_segs: list[tuple[float, float, float, int]] = []  # (y, x0, x1, obj_idx)
@@ -200,7 +207,7 @@ def _extract_paths(page, pdfium_raw, page_width: float, page_height: float):
         opaque_path_indices.add(obj_idx)
         try:
             left, bottom, right, top = obj.get_bounds()
-            opaque_bboxes.append((left, page_height - top, right, page_height - bottom))
+            opaque_bboxes.append((left - bx0, by1 - top, right - bx0, by1 - bottom))
         except Exception:
             opaque_bboxes.append((0.0, 0.0, page_width, page_height))
 
@@ -225,7 +232,7 @@ def _extract_paths(page, pdfium_raw, page_width: float, page_height: float):
         def transform(px: float, py: float) -> tuple[float, float]:
             tx = mat.a * px + mat.c * py + mat.e
             ty = mat.b * px + mat.d * py + mat.f
-            return tx, page_height - ty
+            return tx - bx0, by1 - ty
 
         fill_mode, stroke_flag = ctypes.c_int(), ctypes.c_int()
         pdfium_raw.FPDFPath_GetDrawMode(obj.raw, ctypes.byref(fill_mode), ctypes.byref(stroke_flag))
@@ -529,16 +536,73 @@ def _is_decorative_path(obj_idx, h_segs, v_segs, filled_rects, tables, page_widt
     return False
 
 
-def _interleave_markdown(chars, tables: list[PDFiumTable]) -> str:
-    outside = [
-        (ch, box)
-        for ch, box in chars
-        if not any(
-            t.bbox[0] - _TOL <= (box[0] + box[2]) / 2.0 <= t.bbox[2] + _TOL
-            and t.bbox[1] - _TOL <= (box[1] + box[3]) / 2.0 <= t.bbox[3] + _TOL
-            for t in tables
-        )
+def _split_column_bands(
+    outside: list[tuple[str, tuple[float, float, float, float]]],
+    tables: list[PDFiumTable],
+) -> list[tuple[list[tuple[str, tuple[float, float, float, float]]], list[PDFiumTable]]] | None:
+    """Split disjoint multi-column prose/table bands left-to-right when a clean vertical gutter exists."""
+    visible = [(ch, box) for ch, box in outside if not ch.isspace()]
+    if len(visible) < 4:
+        return None
+    heights = [box[3] - box[1] for _, box in visible if box[3] > box[1]]
+    med_h = statistics.median(heights) if heights else 10.0
+    line_tol = max(2.0, med_h * 0.45)
+    gutter_min = max(med_h * 2.5, 18.0)
+
+    ordered = sorted(visible, key=lambda item: ((item[1][1] + item[1][3]) / 2.0, item[1][0]))
+    line_groups: list[list[tuple[str, tuple[float, float, float, float]]]] = []
+    for item in ordered:
+        cy = (item[1][1] + item[1][3]) / 2.0
+        if not line_groups:
+            line_groups.append([item])
+            continue
+        prev_cy = sum((b[1] + b[3]) / 2.0 for _, b in line_groups[-1]) / len(line_groups[-1])
+        if abs(cy - prev_cy) <= line_tol:
+            line_groups[-1].append(item)
+        else:
+            line_groups.append([item])
+
+    seg_spans: list[tuple[float, float, int]] = []
+    for group in line_groups:
+        group.sort(key=lambda item: item[1][0])
+        seg_x0, seg_x1 = group[0][1][0], group[0][1][2]
+        words = 1
+        for _, box in group[1:]:
+            char_h = max(box[3] - box[1], med_h)
+            gap = box[0] - seg_x1
+            if gap > max(char_h * 2.5, 18.0):
+                seg_spans.append((seg_x0, seg_x1, words))
+                seg_x0, seg_x1 = box[0], box[2]
+                words = 1
+            else:
+                if gap > char_h * 0.20:
+                    words += 1
+                seg_x1 = max(seg_x1, box[2])
+        seg_spans.append((seg_x0, seg_x1, words))
+
+    # Merge text segments together with tables so no table can straddle a split gutter.
+    all_spans = [(x0, x1, 0) for x0, x1, _ in seg_spans] + [(t.bbox[0], t.bbox[2], 1) for t in tables]
+    merged = _merge_intervals(all_spans, tol=gutter_min)
+    if len(merged) < 2:
+        return None
+    # Require at least two bands of multi-line prose (multi-word lines) so aligned
+    # key-value rows or margin notes are not transposed into separate columns.
+    prose_counts = [
+        sum(1 for x0, x1, words in seg_spans if a <= x0 and x1 <= b and words >= 2)
+        for a, b, _ in merged
     ]
+    if sum(1 for count in prose_counts if count >= 2) < 2:
+        return None
+
+    bands: list[tuple[list[tuple[str, tuple[float, float, float, float]]], list[PDFiumTable]]] = []
+    for a, b, _ in merged:
+        band_chars = [item for item in outside if a - _TOL <= (item[1][0] + item[1][2]) / 2.0 <= b + _TOL]
+        band_tables = [t for t in tables if a - _TOL <= (t.bbox[0] + t.bbox[2]) / 2.0 <= b + _TOL]
+        bands.append((band_chars, band_tables))
+    return bands
+
+
+def _interleave_single_column(outside, tables: list[PDFiumTable]) -> str:
     lines = _reconstruct_lines(outside)
     items: list[tuple[float, float, str]] = [(t.bbox[1], t.bbox[0], t.markdown) for t in tables]
 
@@ -567,12 +631,31 @@ def _interleave_markdown(chars, tables: list[PDFiumTable]) -> str:
     return "\n\n".join(item[2] for item in items if item[2].strip())
 
 
+def _interleave_markdown(chars, tables: list[PDFiumTable]) -> str:
+    outside = [
+        (ch, box)
+        for ch, box in chars
+        if not any(
+            t.bbox[0] - _TOL <= (box[0] + box[2]) / 2.0 <= t.bbox[2] + _TOL
+            and t.bbox[1] - _TOL <= (box[1] + box[3]) / 2.0 <= t.bbox[3] + _TOL
+            for t in tables
+        )
+    ]
+    bands = _split_column_bands(outside, tables)
+    if bands is not None:
+        parts = [_interleave_single_column(band_chars, band_tables) for band_chars, band_tables in bands]
+        return "\n\n".join(part for part in parts if part.strip())
+    return _interleave_single_column(outside, tables)
+
+
 def analyze_pdfium_page(page, pdfium_raw, pdfium_error_type) -> PDFiumPageGeometry:
     """Inspect one PDFium page for images, verified ruled tables, and unresolved vectors."""
-    page_width, page_height = page.get_size()
+    page_bbox = _page_bbox(page)
+    page_width = page_bbox[2] - page_bbox[0]
+    page_height = page_bbox[3] - page_bbox[1]
     try:
         images, opaque_objects, h_segs, v_segs, filled_rects, all_paths, opaque_paths, opaque_bboxes = _extract_paths(
-            page, pdfium_raw, page_width, page_height
+            page, pdfium_raw, page_bbox
         )
     except (pdfium_error_type, ValueError, RuntimeError):
         return PDFiumPageGeometry(False, True, (), False, True, None)
@@ -580,7 +663,7 @@ def analyze_pdfium_page(page, pdfium_raw, pdfium_error_type) -> PDFiumPageGeomet
     if not h_segs and not v_segs and not filled_rects and not opaque_paths and not opaque_objects:
         return PDFiumPageGeometry(images, False, (), False, False, None)
 
-    chars = _extract_chars(page, page_height) if (h_segs and v_segs) else []
+    chars = _extract_chars(page, page_bbox) if (h_segs and v_segs) else []
     tables, ambiguous = _discover_tables(h_segs, v_segs, chars, page_width, page_height, opaque_paths, opaque_bboxes)
     accounted = set().union(*(t.object_indices for t in tables)) if tables else set()
 

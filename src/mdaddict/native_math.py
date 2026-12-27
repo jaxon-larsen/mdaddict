@@ -76,7 +76,7 @@ def render_row(chars, axis, size, atoms=()):
         c = group[0]
         bases = [a for a in body if len(a["chars"]) == 1 and
                  (a["chars"][0]["c"].isalpha() or a["chars"][0]["c"] in ")]") and
-                 -.5 <= c["bbox"][0] - a["bbox"][2] <= size * .65]
+                 -1.0 <= c["bbox"][0] - a["bbox"][2] <= size * .65]
         if not bases:
             raise AmbiguousMath("script has no unique adjacent base")
         base = min(bases, key=lambda a: abs(c["bbox"][0] - a["bbox"][2]))
